@@ -7,7 +7,13 @@
   import { createProofComponentRegistry } from '$lib/host/proof-renderer.js';
   import ApplicationHost from '$lib/host/ApplicationHost.svelte';
 
-  let { data }: { data: { plan: Record<string, unknown>; rows: Record<string, unknown>[] } } = $props();
+  let { data }: { data: { plan: Record<string, unknown>; rows: readonly Record<string, unknown>[] } } = $props();
+
+  // Fixed presentation wiring for the pre-existing proof action. Neither
+  // the request nor the selected behavior binding can change these fields.
+  const capabilityPresentation = {
+    'act.summarize': { formId: 'f.note', resultField: 'summary' },
+  } as const;
 
   // The trusted local component registry lives OUTSIDE the serializable
   // definition; the plan carries only cmp.badge@1. The registry factory is
@@ -34,5 +40,6 @@
   plan={data.plan as never}
   {registry}
   {dispatch}
+  {capabilityPresentation}
   rows={data.rows}
 />

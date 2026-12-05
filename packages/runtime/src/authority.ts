@@ -142,6 +142,17 @@ export function pinAuthorityDeclarations(
  * The gate closes over the PINNED declaration snapshot and the runtime's
  * grants — never over the caller's definition object.
  */
+const gatedInvocationOrigins = new WeakMap<Function, Function>();
+/** Verify framework-created authority wrappers without exposing an ungated handler. */
+export function capabilityInvokeDerivesFrom(candidate: unknown, original: Function): boolean {
+  let current = candidate;
+  while (typeof current === 'function') {
+    if (current === original) return true;
+    current = gatedInvocationOrigins.get(current);
+  }
+  return false;
+}
+
 export function gateCapabilityInvoke(
   definition: CapabilityDefinition,
   authority: CapabilityAuthority = {},
@@ -166,7 +177,7 @@ export function gateCapabilityInvoke(
       { capabilityId, secretName: name },
     );
 
-  return async (input: unknown, context: CapabilityContext): Promise<unknown> => {
+  const gated = async (input: unknown, context: CapabilityContext): Promise<unknown> => {
     // ---- Per-invocation private caches (HIGH-04-D) ------------------------
     // These caches and the resolvers below are declared INSIDE the
     // invocation function: every invocation gets fresh private caches, so
@@ -290,4 +301,6 @@ export function gateCapabilityInvoke(
       ...(secrets !== undefined ? { secrets } : {}),
     });
   };
+  gatedInvocationOrigins.set(gated, invoke);
+  return gated;
 }

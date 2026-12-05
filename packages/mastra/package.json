@@ -2,7 +2,7 @@
   "name": "@victframework/mastra",
   "version": "0.4.0-rc.1",
   "type": "module",
-  "description": "Optional Mastra-backed implementation of the neutral VICT ProductAgent boundary: pinned Mastra versions, deterministic offline model fixture, pure helper-tool enforcement, dedicated file-backed Mastra storage, payload-safe tracing, and governed memory lifecycle. Imports the neutral VICT packages; never imported by them.",
+  "description": "Optional Mastra-backed implementation of the neutral VICT ProductAgent boundary: pinned Mastra versions, deterministic offline model fixture, pure helper-tool enforcement, qualified local and PostgreSQL storage, payload-safe tracing, and governed memory lifecycle. Imports the neutral VICT packages; never imported by them.",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -12,7 +12,8 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "files": [
-    "dist"
+    "dist",
+    "NOTICE"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json"
@@ -22,18 +23,23 @@
     "@mastra/libsql": "1.22.3",
     "@mastra/memory": "1.28.2",
     "@mastra/observability": "1.17.5",
-    "zod": "^3.25.76",
+    "@mastra/pg": "1.22.3",
+    "@types/json-schema": "7.0.15",
     "@victframework/contracts": "0.4.0-rc.1",
+    "@victframework/control": "0.4.0-rc.1",
     "@victframework/kernel": "0.4.0-rc.1",
     "@victframework/runtime": "0.4.0-rc.1",
     "@victframework/sdk": "0.4.0-rc.1",
-    "@victframework/control": "0.4.0-rc.1"
+    "@victframework/store-postgres": "0.4.0-rc.1",
+    "pg": "8.22.0",
+    "zod": "^3.25.76"
   },
   "devDependencies": {
+    "@types/pg": "8.20.0",
     "@victframework/store-sqlite": "0.4.0-rc.1"
   },
   "engines": {
-    "node": ">=22.13.0"
+    "node": "^22.16.0 || >=23.11.0"
   },
   "license": "Apache-2.0",
   "publishConfig": {

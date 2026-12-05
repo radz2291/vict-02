@@ -216,6 +216,11 @@ export class ControlPlaneService {
       requiredApproverCount: captured.requiredApproverCount,
       expiresAt: captured.expiresAt,
     });
+    this.#requireOccurrenceGuard(validated.base);
+    if (validated.base.expectedSelectionRevision !== undefined) {
+      const observed = await this.#observeBase(validated.base);
+      this.#verifyDeclaredBase(validated.base, observed.version, observed.revision);
+    }
     const record: ChangeSetRecord = {
       changesetId: validated.changesetId,
       schema: CHANGESET_SCHEMA,
@@ -539,11 +544,13 @@ export class ControlPlaneService {
     // verified), captured as the safe base identity with the
     // CHANGESET_BASE_NONE sentinel for explicit absence. The run record
     // proves exactly what was checked — never a caller claim.
-    const observedVersion = await this.#selectedVersionFor(record.base);
+    const observed = await this.#observeBase(record.base);
+    const observedVersion = observed.version;
     const observedBase: ChangeSetBase = {
       kind: record.base.kind,
       subjectId: record.base.subjectId,
       expectedVersion: observedVersion ?? CHANGESET_BASE_NONE,
+      ...(observed.revision !== undefined ? { expectedSelectionRevision: observed.revision } : {}),
     };
     if (input.kind === 'validation') {
       // Authoritative prevalidation of the COMPLETE operation set against
@@ -552,7 +559,7 @@ export class ControlPlaneService {
       // expected absence): a stale base is ALWAYS blocked, never passed.
       outcome = 'passed';
       try {
-        this.#verifyDeclaredBase(record.base, observedVersion);
+        this.#verifyDeclaredBase(record.base, observedVersion, observed.revision);
         await this.#prevalidateOperations(record);
       } catch (error) {
         if (
@@ -577,7 +584,10 @@ export class ControlPlaneService {
         record.base.expectedVersion === CHANGESET_BASE_NONE
           ? undefined
           : record.base.expectedVersion;
-      if (observedVersion !== expectedVersion) {
+      if (
+        observedVersion !== expectedVersion ||
+        observed.revision !== record.base.expectedSelectionRevision
+      ) {
         outcome = 'blocked';
         detail = {
           simulator: this.#simulator?.simulatorId ?? 'unavailable',
@@ -675,7 +685,10 @@ export class ControlPlaneService {
     if (
       run.base.subjectId !== record.base.subjectId ||
       run.base.kind !== record.base.kind ||
-      run.base.expectedVersion !== record.base.expectedVersion
+      run.base.expectedVersion !== record.base.expectedVersion ||
+      run.base.expectedSelectionRevision !== record.base.expectedSelectionRevision ||
+      (record.base.expectedSelectionRevision !== undefined &&
+        run.observedBase?.expectedSelectionRevision !== record.base.expectedSelectionRevision)
     ) {
       throw new VictControlError(
         'VICT_CONTROL_EVIDENCE_BASE_MISMATCH',
@@ -733,7 +746,8 @@ export class ControlPlaneService {
       if (
         evidence.base.kind !== record.base.kind ||
         evidence.base.subjectId !== record.base.subjectId ||
-        evidence.base.expectedVersion !== record.base.expectedVersion
+        evidence.base.expectedVersion !== record.base.expectedVersion ||
+        evidence.base.expectedSelectionRevision !== record.base.expectedSelectionRevision
       ) {
         throw new VictControlError(
           'VICT_CONTROL_EVIDENCE_STALE',
@@ -749,7 +763,10 @@ export class ControlPlaneService {
         run.kind !== kind ||
         run.changesetId !== record.changesetId ||
         run.contentHash !== record.contentHash ||
-        run.runnerProfile !== ControlPlaneService.RUNNER_PROFILE
+        run.runnerProfile !== ControlPlaneService.RUNNER_PROFILE ||
+        (record.base.expectedSelectionRevision !== undefined &&
+          (run.base.expectedSelectionRevision !== record.base.expectedSelectionRevision ||
+            run.observedBase?.expectedSelectionRevision !== record.base.expectedSelectionRevision))
       ) {
         throw new VictControlError(
           'VICT_CONTROL_EVIDENCE_NOT_AUTHORITATIVE',
@@ -771,10 +788,14 @@ export class ControlPlaneService {
    * the mutation-time commit CAS remains mandatory regardless (earlier
    * evidence never replaces mutation-time fencing).
    */
-  #verifyDeclaredBase(base: ChangeSetRecord['base'], observedVersion: string | undefined): void {
+  #verifyDeclaredBase(
+    base: ChangeSetRecord['base'],
+    observedVersion: string | undefined,
+    observedRevision?: number | 'none',
+  ): void {
     const expected =
       base.expectedVersion === CHANGESET_BASE_NONE ? undefined : base.expectedVersion;
-    if (observedVersion !== expected) {
+    if (observedVersion !== expected || base.expectedSelectionRevision !== observedRevision) {
       throw new VictControlError(
         'VICT_CONTROL_BASE_STALE',
         'The ChangeSet base is stale: the declared base is not the current subject selection.',
@@ -908,10 +929,14 @@ export class ControlPlaneService {
     }
     // Stale-base check: the expected base must still be the selected
     // identity for the subject. Failures happen BEFORE any mutation.
-    const selectedVersion = await this.#selectedVersionFor(record.base);
+    const observed = await this.#observeBase(record.base);
+    const selectedVersion = observed.version;
     const expected =
       record.base.expectedVersion === CHANGESET_BASE_NONE ? undefined : record.base.expectedVersion;
-    if (selectedVersion !== expected) {
+    if (
+      selectedVersion !== expected ||
+      observed.revision !== record.base.expectedSelectionRevision
+    ) {
       throw new VictControlError(
         'VICT_CONTROL_BASE_STALE',
         `The ChangeSet base is stale: expected '${record.base.expectedVersion}'.`,
@@ -973,6 +998,7 @@ export class ControlPlaneService {
     record: ChangeSetRecord,
     capturedBaseGuard?: { subjectId: string; expectedSelectionRevision: number | 'none' },
   ): Promise<{ record: ChangeSetRecord; applied: string[] }> {
+    this.#requireOccurrenceGuard(record.base);
     const receipts = await this.#stores.control.listOperationReceipts(record.changesetId);
     const receiptByIndex = new Map(receipts.map((receipt) => [receipt.operationIndex, receipt]));
     const guards: (OperationGuard | undefined)[] = [
@@ -995,6 +1021,15 @@ export class ControlPlaneService {
           throw new VictControlError(
             'VICT_CONTROL_OPERATION_IDENTITY_CONFLICT',
             'The durable operation intent carries different content; conflicting content fails closed.',
+          );
+        }
+        if (
+          record.base.expectedSelectionRevision !== undefined &&
+          existing.guardJson !== JSON.stringify(guards[index])
+        ) {
+          throw new VictControlError(
+            'VICT_CONTROL_OPERATION_IDENTITY_CONFLICT',
+            'The prepared operation occurrence does not match its proposal.',
           );
         }
         if (existing.state === 'applied') {
@@ -1138,7 +1173,14 @@ export class ControlPlaneService {
           } else {
             expected = undefined;
           }
-          guards[index] = { expectedBaseVersion: expected };
+          guards[index] = {
+            expectedBaseVersion: expected,
+            ...(record.base.expectedSelectionRevision !== undefined
+              ? {
+                  expectedSelectionRevision: record.base.expectedSelectionRevision,
+                }
+              : {}),
+          };
           releaseProjected.set(appId, operation.release.releaseVersion);
           break;
         }
@@ -1154,7 +1196,14 @@ export class ControlPlaneService {
           } else {
             expected = undefined;
           }
-          guards[index] = { expectedBaseVersion: expected };
+          guards[index] = {
+            expectedBaseVersion: expected,
+            ...(record.base.expectedSelectionRevision !== undefined
+              ? {
+                  expectedSelectionRevision: record.base.expectedSelectionRevision,
+                }
+              : {}),
+          };
           releaseProjected.set(operation.applicationId, operation.releaseVersion);
           break;
         }
@@ -1170,7 +1219,14 @@ export class ControlPlaneService {
           } else {
             expected = undefined;
           }
-          guards[index] = { expectedBaseVersion: expected };
+          guards[index] = {
+            expectedBaseVersion: expected,
+            ...(record.base.expectedSelectionRevision !== undefined
+              ? {
+                  expectedSelectionRevision: record.base.expectedSelectionRevision,
+                }
+              : {}),
+          };
           releaseProjected.set(operation.applicationId, operation.targetReleaseVersion);
           break;
         }
@@ -1321,6 +1377,9 @@ export class ControlPlaneService {
           ...(guard?.expectedBaseVersion !== undefined
             ? { expectedBaseVersion: guard.expectedBaseVersion }
             : {}),
+          ...(guard?.expectedSelectionRevision !== undefined
+            ? { expectedSelectionRevision: guard.expectedSelectionRevision }
+            : {}),
         };
         if (this.#stores.control.applyReleaseOperation !== undefined) {
           // ATOMIC composition (where effect and receipt share SQLite):
@@ -1363,6 +1422,9 @@ export class ControlPlaneService {
           ...(guard?.expectedBaseVersion !== undefined
             ? { expectedBaseVersion: guard.expectedBaseVersion }
             : {}),
+          ...(guard?.expectedSelectionRevision !== undefined
+            ? { expectedSelectionRevision: guard.expectedSelectionRevision }
+            : {}),
         });
         await this.#auditWithId(
           this.#deterministicAuditId('release.selected', operationDigest),
@@ -1384,6 +1446,9 @@ export class ControlPlaneService {
           operationId: operationDigest,
           ...(guard?.expectedBaseVersion !== undefined
             ? { expectedBaseVersion: guard.expectedBaseVersion }
+            : {}),
+          ...(guard?.expectedSelectionRevision !== undefined
+            ? { expectedSelectionRevision: guard.expectedSelectionRevision }
             : {}),
         });
         await this.#auditWithId(
@@ -1661,6 +1726,32 @@ export class ControlPlaneService {
         `The ChangeSet '${changesetId}' is no longer a draft.`,
       );
     }
+  }
+
+  #requireOccurrenceGuard(base: ChangeSetBase): void {
+    if (
+      base.expectedSelectionRevision !== undefined &&
+      this.#stores.control.releaseOccurrenceGuard !== true
+    )
+      throw new VictControlError(
+        'VICT_CONTROL_OPERATION_INVALID',
+        'This store does not enforce release selection occurrence.',
+      );
+  }
+
+  async #observeBase(
+    base: ChangeSetBase,
+  ): Promise<{ version: string | undefined; revision?: number | 'none' }> {
+    this.#requireOccurrenceGuard(base);
+    if (base.expectedSelectionRevision === undefined)
+      return { version: await this.#selectedVersionFor(base) };
+    const rows = await this.#stores.control.listReleaseSelections(base.subjectId);
+    const latest = rows.reduce<(typeof rows)[number] | undefined>(
+      (current, row) =>
+        current === undefined || row.selectionRevision > current.selectionRevision ? row : current,
+      undefined,
+    );
+    return { version: latest?.releaseVersion, revision: latest?.selectionRevision ?? 'none' };
   }
 
   /** Resolve the currently selected identity for a ChangeSet base. */

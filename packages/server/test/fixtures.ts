@@ -11,6 +11,7 @@ import {
   listenVictHttpServer,
   VictCommandService,
   type VictHttpServer,
+  type DraftOperatorPort,
 } from '../src/index.js';
 import {
   createInMemoryStores,
@@ -82,7 +83,7 @@ export const NO_SCOPE_ACTOR: ActorRecordType = {
 };
 
 /** Build and listen on a real ephemeral HTTP server. */
-export async function httpFixture(): Promise<HttpFixture> {
+export async function httpFixture(draftOperator?: DraftOperatorPort): Promise<HttpFixture> {
   const stores = createInMemoryAgentControlStores();
   const catalog: ActivationCatalog = createInMemoryStores().catalog;
   const directory = new InMemoryActorDirectory();
@@ -119,6 +120,7 @@ export async function httpFixture(): Promise<HttpFixture> {
     auth,
     hub,
     stores,
+    ...(draftOperator === undefined ? {} : { draftOperator }),
   });
   const port = await listenVictHttpServer(composed);
   return {

@@ -24,4 +24,7 @@ examples/reference-app/.data/
 
 # Packed tarballs are build outputs (U4-B1 F13) — never committed.
 packages/**/*.tgz
+.hosted-local/
+packages/mastra/.inspect/
+scripts/hosted-vercel/fixtures/backup-evidence/
 .tmp-scaffold-check-*/

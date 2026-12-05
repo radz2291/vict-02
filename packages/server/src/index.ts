@@ -18,6 +18,17 @@ export {
 export type { Authenticator, ServerActorContext } from './auth.js';
 export { MAX_BODY_BYTES, createVictHttpServer, listenVictHttpServer } from './http.js';
 export type { VictHttpServer, VictHttpServerOptions } from './http.js';
+export type {
+  DraftOperatorApplied,
+  DraftOperatorBindingPreview,
+  DraftOperatorBindRequest,
+  DraftOperatorCheckPreview,
+  DraftOperatorErrorCode,
+  DraftOperatorOutcome,
+  DraftOperatorPort,
+  DraftOperatorPreview,
+  DraftOperatorProposeRequest,
+} from './draft-operator.js';
 export { remoteAction, remoteMutate, remoteQuery } from './app-remote.js';
 export type {
   ApplicationDataPortLike,

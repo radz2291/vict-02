@@ -5,6 +5,12 @@ import type {
   AgentMemoryDeletionPort,
 } from '@victframework/runtime';
 import type { LibSQLStore } from '@mastra/libsql';
+import type {
+  VictMastraStore,
+  MastraThreadCoordination,
+  MastraThreadTurnHandle,
+} from './storage-types.js';
+import { HostedPostgresMastraStore } from './postgres-storage.js';
 import { MAX_RETENTION_AGE_MS } from './storage.js';
 
 /**
@@ -37,7 +43,7 @@ export function conversationIdForThreadId(threadId: string): string | undefined 
 
 /** Options for the memory lifecycle implementation. */
 export interface MastraMemoryLifecycleOptions {
-  readonly store: LibSQLStore;
+  readonly store: VictMastraStore;
   /** Injected clock (epoch ms) — pruning never guesses by sleeping. */
   readonly clock?: () => number;
   /** Actor id that owns this composition (single-actor envelope). */
@@ -52,7 +58,7 @@ export interface MastraMemoryLifecycleOptions {
    * composition always hands the SAME coordinator instance to the agent and
    * to this port (`createGovernedMemoryDeletionPort`).
    */
-  readonly threadCoordinator: MastraThreadCoordinator;
+  readonly threadCoordinator: MastraThreadCoordination;
 }
 
 /** Structured, non-echoing composition failure. */
@@ -114,7 +120,7 @@ interface ThreadFenceState {
  * Barriers are promise-based — no timing sleeps — and concurrency-safe
  * within the documented single-process envelope.
  */
-export class MastraThreadCoordinator {
+export class MastraThreadCoordinator implements MastraThreadCoordination {
   readonly #threads = new Map<string, ThreadFenceState>();
 
   #stateFor(threadId: string): ThreadFenceState {
@@ -131,7 +137,7 @@ export class MastraThreadCoordinator {
    * already associated with another actor is refused) and holds it against
    * deletion until `release()`. Fenced threads refuse new turns.
    */
-  beginTurn(threadId: string, resourceId: string): { release(): void } {
+  beginTurn(threadId: string, resourceId: string): MastraThreadTurnHandle {
     const state = this.#stateFor(threadId);
     if (state.fenced) {
       throw new MastraThreadFenceError('VICT_AGENT_THREAD_FENCED');
@@ -143,6 +149,7 @@ export class MastraThreadCoordinator {
     state.active += 1;
     let released = false;
     return {
+      run: (operation) => operation(),
       release: () => {
         if (released) {
           return;
@@ -197,6 +204,12 @@ export class MastraMemoryDeletionPort implements AgentMemoryDeletionPort {
         'The governed deletion port requires the process-local thread coordinator shared with the agent; unfenced compositions are rejected.',
       );
     }
+    if (
+      options.store instanceof HostedPostgresMastraStore &&
+      options.threadCoordinator !== options.store.coordinator
+    ) {
+      throw new VictMastraCompositionError('Hosted storage requires its own durable coordinator.');
+    }
     this.#options = options;
   }
 
@@ -206,7 +219,28 @@ export class MastraMemoryDeletionPort implements AgentMemoryDeletionPort {
     // any in-flight turn on this thread to fully settle: after the deletion
     // completes, no pending save of a turn can recreate messages, and new
     // turns on the deleted thread are refused.
-    await this.#options.threadCoordinator.fence(threadId);
+    const resourceId = mastraResourceIdForActor(this.#options.actorId);
+    if (
+      this.#options.store instanceof HostedPostgresMastraStore &&
+      this.#options.store.memoryProfile !== 'history'
+    )
+      return this.#options.store.deleteNativeThread(threadId, resourceId);
+    if (this.#options.threadCoordinator.withDeletion) {
+      return this.#options.threadCoordinator.withDeletion(threadId, resourceId, () =>
+        this.#deleteThread(threadId, resourceId),
+      );
+    }
+    await this.#options.threadCoordinator.fence(threadId, resourceId);
+    return this.#deleteThread(threadId, resourceId);
+  }
+
+  async #deleteThread(
+    threadId: string,
+    resourceId: string,
+  ): Promise<{ readonly deleted: boolean }> {
+    if (this.#options.store instanceof HostedPostgresMastraStore) {
+      return this.#options.store.deleteScopedThread(threadId, resourceId);
+    }
     const domain = await this.#options.store.getStore('memory');
     if (domain === undefined) {
       throw new Error('VICT_MASTRA_MEMORY_DOMAIN_UNAVAILABLE');
@@ -214,7 +248,6 @@ export class MastraMemoryDeletionPort implements AgentMemoryDeletionPort {
     // Ownership-scoped existence check: the thread is looked up under the
     // composing actor's derived resource id, so an actor can never delete
     // (or appear to have deleted) another actor's thread.
-    const resourceId = mastraResourceIdForActor(this.#options.actorId);
     //
     // Governed deletion with bounded RECONCILIATION rounds (MSTR-011):
     // the pinned memory save queue is debounced, so after the fenced
@@ -264,13 +297,35 @@ export function createGovernedMemoryDeletionPort(options: {
   readonly store: LibSQLStore;
   readonly actorId: string;
   readonly clock?: () => number;
-  /** A caller-supplied coordinator is REUSED (one instance shared). */
   readonly threadCoordinator?: MastraThreadCoordinator;
 }): {
   readonly coordinator: MastraThreadCoordinator;
   readonly deletionPort: MastraMemoryDeletionPort;
+};
+export function createGovernedMemoryDeletionPort(options: {
+  readonly store: VictMastraStore;
+  readonly actorId: string;
+  readonly clock?: () => number;
+  readonly threadCoordinator?: MastraThreadCoordination;
+}): {
+  readonly coordinator: MastraThreadCoordination;
+  readonly deletionPort: MastraMemoryDeletionPort;
+};
+export function createGovernedMemoryDeletionPort(options: {
+  readonly store: VictMastraStore;
+  readonly actorId: string;
+  readonly clock?: () => number;
+  /** A caller-supplied coordinator is REUSED (one instance shared). */
+  readonly threadCoordinator?: MastraThreadCoordination;
+}): {
+  readonly coordinator: MastraThreadCoordination;
+  readonly deletionPort: MastraMemoryDeletionPort;
 } {
-  const coordinator = options.threadCoordinator ?? new MastraThreadCoordinator();
+  const coordinator =
+    options.threadCoordinator ??
+    (options.store instanceof HostedPostgresMastraStore
+      ? options.store.coordinator
+      : new MastraThreadCoordinator());
   const deletionPort = new MastraMemoryDeletionPort({
     store: options.store,
     ...(options.clock !== undefined ? { clock: options.clock } : {}),
@@ -288,14 +343,17 @@ export function createGovernedMemoryDeletionPort(options: {
  * process — deleted conversations stay deleted across reopen/recovery.
  */
 export async function fenceCompletedDeletions(options: {
-  readonly coordinator: MastraThreadCoordinator;
+  readonly coordinator: MastraThreadCoordination;
   readonly governance: AgentGovernanceStore;
 }): Promise<{ readonly fenced: number }> {
   const intents = await options.governance.listDeletionIntents();
   let fenced = 0;
   for (const intent of intents) {
     if (intent.state === 'completed') {
-      await options.coordinator.fence(mastraThreadIdForConversation(intent.conversationId));
+      await options.coordinator.fence(
+        mastraThreadIdForConversation(intent.conversationId),
+        mastraResourceIdForActor(intent.actorId),
+      );
       fenced += 1;
     }
   }
@@ -318,6 +376,21 @@ export class MastraConversationExportPort implements AgentConversationMemoryExpo
   async exportConversationThread(
     conversationId: string,
   ): Promise<AgentConversationExport | undefined> {
+    if (this.#options.store instanceof HostedPostgresMastraStore) {
+      const handle = await this.#options.store.coordinator.beginTurn(
+        mastraThreadIdForConversation(conversationId),
+        mastraResourceIdForActor(this.#options.actorId),
+      );
+      try {
+        return await handle.run(() => this.#exportThread(conversationId));
+      } finally {
+        await handle.release();
+      }
+    }
+    return this.#exportThread(conversationId);
+  }
+
+  async #exportThread(conversationId: string): Promise<AgentConversationExport | undefined> {
     const domain = await this.#options.store.getStore('memory');
     if (domain === undefined) {
       throw new Error('VICT_MASTRA_MEMORY_DOMAIN_UNAVAILABLE');
@@ -333,6 +406,7 @@ export class MastraConversationExportPort implements AgentConversationMemoryExpo
     const listed = await domain.listMessages({
       threadId,
       resourceId: mastraResourceIdForActor(this.#options.actorId),
+      perPage: false,
     });
     const messages = listed.messages.map((message, index) => ({
       seq: index + 1,
@@ -407,12 +481,20 @@ export interface MastraMemoryPruneResult {
  * rejected (fail closed) rather than silently clamped.
  */
 export async function executeMemoryPrune(options: {
-  readonly store: LibSQLStore;
+  readonly store: VictMastraStore;
   readonly retention: {
     readonly messagesMaxAgeMs?: number;
     readonly threadsMaxAgeMs?: number;
+    /** Namespace-wide trusted infrastructure maintenance, even when actorId is supplied. */
     readonly spansMaxAgeMs?: number;
   };
+  /**
+   * Required for hosted message/thread retention; trusted authenticated actor only.
+   * Does not scope span retention. Do not expose spansMaxAgeMs as actor self-service.
+   */
+  readonly actorId?: string;
+  /** Hosted catch-up batch bound (1..100, default 50). */
+  readonly limit?: number;
   /** Injected "as of" instant (epoch ms). */
   readonly now?: () => number;
 }): Promise<MastraMemoryPruneResult> {
@@ -466,7 +548,27 @@ export async function executeMemoryPrune(options: {
       memoryPolicies[key] = policies[key]!;
     }
   }
-  if (Object.keys(memoryPolicies).length > 0) {
+  if (
+    Object.keys(memoryPolicies).length > 0 &&
+    options.store instanceof HostedPostgresMastraStore
+  ) {
+    if (!options.actorId)
+      throw new VictMastraCompositionError('Hosted retention requires an actor scope.');
+    const pruned = await options.store.pruneActor({
+      actorId: options.actorId,
+      ...(options.retention.messagesMaxAgeMs !== undefined
+        ? { messagesBefore: new Date(asOf - options.retention.messagesMaxAgeMs) }
+        : {}),
+      ...(options.retention.threadsMaxAgeMs !== undefined
+        ? { threadsBefore: new Date(asOf - options.retention.threadsMaxAgeMs) }
+        : {}),
+      ...(options.limit !== undefined ? { limit: options.limit } : {}),
+    });
+    results.push(
+      { domain: 'memory', table: 'messages', deleted: pruned.messages },
+      { domain: 'memory', table: 'threads', deleted: pruned.threads },
+    );
+  } else if (Object.keys(memoryPolicies).length > 0) {
     const memoryDomain = await options.store.getStore('memory');
     if (memoryDomain !== undefined) {
       const pruned = await memoryDomain.prune(memoryPolicies as never);

@@ -106,7 +106,7 @@ export type {
   CapabilityPackConformanceFixture,
   CapabilityPackConformanceOptions,
 } from './pack-conformance.js';
-export { gateCapabilityInvoke } from './authority.js';
+export { gateCapabilityInvoke, capabilityInvokeDerivesFrom } from './authority.js';
 export type { CapabilityAuthority, ConfigurationPort, SecretResolutionPort } from './authority.js';
 export { toCanonicalJson, canonicalPersistedValue } from './serialization.js';
 export {
@@ -320,3 +320,17 @@ export {
   runCommandConfirmationReceiptConformanceSuite,
 } from './control-conformance.js';
 export type { AgentControlConformanceFactory } from './control-conformance.js';
+
+// Portable bounded-store snapshot boundary (private operational data).
+export type { RuntimeStoreSnapshot } from './store-snapshot.js';
+export { HostedCoordinationError } from './hosted-coordination.js';
+export type {
+  HostedLease,
+  HostedLeaseRequest,
+  HostedLeaseClaim,
+  HostedEffectReceipt,
+  HostedEffectBegin,
+  HostedCoordinationStore,
+  HostedCoordinationErrorCode,
+} from './hosted-coordination.js';
+export { readDescriptionActivation, readDescriptionDefault } from './description.js';

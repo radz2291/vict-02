@@ -1,3 +1,8 @@
+import {
+  captureRuntimeStoreSnapshot,
+  restoreRuntimeStoreSnapshot,
+  type RuntimeStoreSnapshot,
+} from './store-snapshot.js';
 import { createHash } from 'node:crypto';
 import { InMemoryActorDirectory, isDurableStreamKind } from './control-types.js';
 export { InMemoryActorDirectory };
@@ -71,6 +76,32 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
   readonly #audit: ControlAuditEvent[] = [];
   readonly #controlRuns = new Map<string, ControlRunRecord>();
   readonly #operationReceipts = new Map<string, ChangeSetOperationReceipt>();
+
+  constructor(snapshot?: RuntimeStoreSnapshot) {
+    restoreRuntimeStoreSnapshot(snapshot, 'InMemoryControlPlaneStore@1', {
+      changesets: this.#changesets,
+      approvals: this.#approvals,
+      approvalsByChangeset: this.#approvalsByChangeset,
+      releases: this.#releases,
+      selections: this.#selections,
+      audit: this.#audit,
+      controlRuns: this.#controlRuns,
+      operationReceipts: this.#operationReceipts,
+    });
+  }
+
+  exportSnapshot(): RuntimeStoreSnapshot {
+    return captureRuntimeStoreSnapshot('InMemoryControlPlaneStore@1', {
+      changesets: this.#changesets,
+      approvals: this.#approvals,
+      approvalsByChangeset: this.#approvalsByChangeset,
+      releases: this.#releases,
+      selections: this.#selections,
+      audit: this.#audit,
+      controlRuns: this.#controlRuns,
+      operationReceipts: this.#operationReceipts,
+    });
+  }
 
   async saveChangeSet(record: ChangeSetRecord): Promise<void> {
     if (this.#changesets.has(record.changesetId)) {
@@ -339,6 +370,8 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
       .map((record) => structuredCloneControl(record));
   }
 
+  readonly releaseOccurrenceGuard = true as const;
+
   async selectRelease(command: {
     applicationId: string;
     releaseVersion: string;
@@ -347,6 +380,7 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
     reason: 'select' | 'rollback';
     readonly operationId?: string;
     readonly expectedBaseVersion?: string;
+    readonly expectedSelectionRevision?: number | 'none';
   }): Promise<{ selectionRevision: number }> {
     const existing = this.#releases.get(command.releaseVersion);
     if (existing === undefined || existing.applicationId !== command.applicationId) {
@@ -379,9 +413,19 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
     // SUBJECT-LEVEL base guard, evaluated in the same synchronous critical
     // section as the append (two racing ChangeSets on one base: exactly one
     // winner; the loser receives the stable stale-base conflict).
+    const selections = this.#selections.get(command.applicationId) ?? [];
+    const current = selections.at(-1);
+    if (
+      command.expectedSelectionRevision !== undefined &&
+      (current?.selectionRevision ?? 'none') !== command.expectedSelectionRevision
+    ) {
+      throw new VictControlError(
+        'VICT_CONTROL_BASE_STALE',
+        'The release selection occurrence changed.',
+      );
+    }
     if (command.expectedBaseVersion !== undefined) {
-      const selected = await this.getSelectedRelease(command.applicationId);
-      const selectedVersion = selected?.releaseVersion;
+      const selectedVersion = current?.releaseVersion;
       const expected =
         command.expectedBaseVersion === CHANGESET_BASE_NONE
           ? undefined
@@ -393,10 +437,10 @@ export class InMemoryControlPlaneStore implements ControlPlaneStore {
         );
       }
     }
-    const selections = this.#selections.get(command.applicationId) ?? [];
     const selectionRevision = selections.length + 1;
+    const { expectedSelectionRevision: _guard, ...selection } = command;
     const record: ReleaseSelectionRecord = {
-      ...structuredCloneControl(command),
+      ...structuredCloneControl(selection),
       selectionRevision,
     };
     selections.push(record);
@@ -449,6 +493,20 @@ export class InMemoryAgentTurnStore implements AgentTurnStore {
     string,
     { cancelId: string; actorId: string; reasonCode: string; at: number }[]
   >();
+
+  constructor(snapshot?: RuntimeStoreSnapshot) {
+    restoreRuntimeStoreSnapshot(snapshot, 'InMemoryAgentTurnStore@1', {
+      turns: this.#turns,
+      cancels: this.#cancels,
+    });
+  }
+
+  exportSnapshot(): RuntimeStoreSnapshot {
+    return captureRuntimeStoreSnapshot('InMemoryAgentTurnStore@1', {
+      turns: this.#turns,
+      cancels: this.#cancels,
+    });
+  }
 
   async createTurnIntent(record: AgentTurnRecord): Promise<void> {
     const existing = this.#turns.get(record.turnId);
@@ -643,6 +701,24 @@ export class InMemoryAgentToolInvocationStore implements AgentToolInvocationStor
   readonly #byKey = new Map<string, string>();
   readonly #turnSlots = new Map<string, TurnToolSlotAllocation>();
   readonly #turnSlotMax = new Map<string, number>();
+
+  constructor(snapshot?: RuntimeStoreSnapshot) {
+    restoreRuntimeStoreSnapshot(snapshot, 'InMemoryAgentToolInvocationStore@1', {
+      invocations: this.#invocations,
+      byKey: this.#byKey,
+      turnSlots: this.#turnSlots,
+      turnSlotMax: this.#turnSlotMax,
+    });
+  }
+
+  exportSnapshot(): RuntimeStoreSnapshot {
+    return captureRuntimeStoreSnapshot('InMemoryAgentToolInvocationStore@1', {
+      invocations: this.#invocations,
+      byKey: this.#byKey,
+      turnSlots: this.#turnSlots,
+      turnSlotMax: this.#turnSlotMax,
+    });
+  }
 
   async allocateTurnToolSlot(input: {
     turnId: string;
@@ -958,6 +1034,20 @@ export class InMemoryAgentApprovalStore implements AgentApprovalStore {
   readonly #approvals = new Map<string, AgentApprovalRecord>();
   readonly #byInvocation = new Map<string, string>();
 
+  constructor(snapshot?: RuntimeStoreSnapshot) {
+    restoreRuntimeStoreSnapshot(snapshot, 'InMemoryAgentApprovalStore@1', {
+      approvals: this.#approvals,
+      byInvocation: this.#byInvocation,
+    });
+  }
+
+  exportSnapshot(): RuntimeStoreSnapshot {
+    return captureRuntimeStoreSnapshot('InMemoryAgentApprovalStore@1', {
+      approvals: this.#approvals,
+      byInvocation: this.#byInvocation,
+    });
+  }
+
   async createPendingApproval(record: AgentApprovalRecord): Promise<AgentApprovalRecord> {
     if (this.#approvals.has(record.approvalId)) {
       const existing = this.#approvals.get(record.approvalId);
@@ -1087,6 +1177,20 @@ export class InMemoryAgentStreamLedgerStore implements AgentStreamLedgerStore {
   readonly #streams = new Map<string, number>();
   readonly #events = new Map<string, AgentStreamLedgerEvent[]>();
 
+  constructor(snapshot?: RuntimeStoreSnapshot) {
+    restoreRuntimeStoreSnapshot(snapshot, 'InMemoryAgentStreamLedgerStore@1', {
+      streams: this.#streams,
+      events: this.#events,
+    });
+  }
+
+  exportSnapshot(): RuntimeStoreSnapshot {
+    return captureRuntimeStoreSnapshot('InMemoryAgentStreamLedgerStore@1', {
+      streams: this.#streams,
+      events: this.#events,
+    });
+  }
+
   async appendEvent(command: {
     streamId: string;
     kind: import('@victframework/contracts').AgentStreamEventKind;
@@ -1153,6 +1257,18 @@ export class InMemoryCommandIdempotencyStore implements CommandIdempotencyStore 
 
   static #name(receipt: { actorId: string; command: string; idempotencyKey: string }): string {
     return `${receipt.actorId}\u0000${receipt.command}\u0000${receipt.idempotencyKey}`;
+  }
+
+  constructor(snapshot?: RuntimeStoreSnapshot) {
+    restoreRuntimeStoreSnapshot(snapshot, 'InMemoryCommandIdempotencyStore@1', {
+      receipts: this.#receipts,
+    });
+  }
+
+  exportSnapshot(): RuntimeStoreSnapshot {
+    return captureRuntimeStoreSnapshot('InMemoryCommandIdempotencyStore@1', {
+      receipts: this.#receipts,
+    });
   }
 
   async claimReceipt(record: CommandIdempotencyReceipt): Promise<'claimed' | 'exists'> {
@@ -1320,6 +1436,18 @@ export class InMemoryCommandIdempotencyStore implements CommandIdempotencyStore 
  */
 export class InMemoryCommandConfirmationReceiptStore implements CommandConfirmationReceiptStore {
   readonly #receipts = new Map<string, CommandConfirmationReceipt>();
+
+  constructor(snapshot?: RuntimeStoreSnapshot) {
+    restoreRuntimeStoreSnapshot(snapshot, 'InMemoryCommandConfirmationReceiptStore@1', {
+      receipts: this.#receipts,
+    });
+  }
+
+  exportSnapshot(): RuntimeStoreSnapshot {
+    return captureRuntimeStoreSnapshot('InMemoryCommandConfirmationReceiptStore@1', {
+      receipts: this.#receipts,
+    });
+  }
 
   async createReceipt(record: CommandConfirmationReceipt): Promise<'created' | 'exists'> {
     if (this.#receipts.has(record.receiptId)) {

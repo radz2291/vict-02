@@ -10,6 +10,7 @@
    * diagnostics, never the runtime and never node builtins. All actions
    * cross the server boundary through the injected `dispatch` callable.
    */
+  import { onMount } from 'svelte';
   import type { ComponentRegistry } from '@victframework/application/renderer';
   import { RendererDiagnostic } from '@victframework/application/renderer';
 
@@ -59,15 +60,21 @@
     message?: string;
   }
 
+  interface CapabilityPresentation {
+    readonly formId: string;
+    readonly resultField: string;
+  }
+
   interface Props {
     plan: PlanShape;
     registry: ComponentRegistry;
     dispatch: (actionId: string, input?: unknown) => Promise<ActionResult>;
     rows?: readonly Record<string, unknown>[];
     path?: string;
+    capabilityPresentation?: Readonly<Record<string, CapabilityPresentation>>;
   }
 
-  let { plan, registry, dispatch, rows = [], path = '/' }: Props = $props();
+  let { plan, registry, dispatch, rows = [], path = '/', capabilityPresentation = {} }: Props = $props();
 
   const route = plan.routes.find((candidate) => candidate.route.path === path) ?? plan.routes[0];
   if (route === undefined) {
@@ -114,6 +121,9 @@
       }
     }
   }
+
+  let interactive = $state(false);
+  onMount(() => { interactive = true; });
 
   let lastResult: ActionResult | null = $state(null);
   let lastAction: string | null = $state(null);
@@ -166,15 +176,35 @@
     formValues = {};
   }
 
-  async function runAction(actionId: string, input?: unknown): Promise<void> {
+  function actionPresentation(actionId: string): CapabilityPresentation | undefined {
+    if (plan.actions?.[actionId]?.kind !== 'capability') return undefined;
+    return Object.hasOwn(capabilityPresentation, actionId) ? capabilityPresentation[actionId] : undefined;
+  }
+
+  async function runAction(actionId: string): Promise<void> {
     const action = plan.actions?.[actionId];
     if (action?.kind === 'local') {
       runLocalAction(actionId);
       return;
     }
+    const presentation = actionPresentation(actionId);
+    const form = presentation === undefined ? undefined : findForm(presentation.formId);
+    const input = form === undefined
+      ? undefined
+      : Object.fromEntries(form.fields.map(({ name }) => [name, formValues[name] ?? '']));
     lastAction = actionId;
+    lastResult = null;
     lastResult = await safeDispatch(actionId, input);
   }
+
+  const resultField = $derived(lastAction === null ? undefined : actionPresentation(lastAction)?.resultField);
+  const resultText = $derived.by(() => {
+    const value = lastResult?.ok ? lastResult.value : undefined;
+    if (resultField === undefined || typeof value !== 'object' || value === null
+      || !Object.hasOwn(value, resultField)) return undefined;
+    const text = (value as Record<string, unknown>)[resultField];
+    return typeof text === 'string' ? text : undefined;
+  });
 
   const denied = $derived(lastResult !== null && !lastResult.ok && lastResult.code === 'DATA_UNAUTHORIZED');
   const failed = $derived(
@@ -188,7 +218,7 @@
   );
 </script>
 
-<div class="vict-app" data-testid="vict-host">
+<div class="vict-app" data-testid="vict-host" data-vict-interactive={interactive ? 'ready' : undefined}>
   <h1>{screen.title}</h1>
 
   {#each screen.layout as region (region.name)}
@@ -240,6 +270,7 @@
           </form>
         {:else if surface.role === 'action'}
           <button
+            type="button"
             data-surface={surface.id}
             data-action-kind={plan.actions?.[surface.actionId ?? '']?.kind ?? 'unknown'}
             onclick={() => void runAction(surface.actionId ?? '')}
@@ -269,7 +300,13 @@
       {screen.states?.failure?.role === 'text' ? screen.states.failure.content : 'Failed.'}
     </p>
   {:else if lastResult?.ok}
-    <p data-testid="result-state" data-last-action={lastAction}>Done.</p>
+    <p data-testid="result-state" data-last-action={lastAction}>
+      {#if resultText !== undefined}
+        <span data-result-field={resultField}>{resultText}</span>
+      {:else}
+        Done.
+      {/if}
+    </p>
   {/if}
 </div>
 

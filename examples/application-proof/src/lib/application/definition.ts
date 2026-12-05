@@ -4,9 +4,11 @@ import {
   defineApplication,
   defineContract,
   defineResource,
+  type ApplicationDefinition,
 } from '@victframework/sdk';
 import { compileApplication } from '@victframework/application';
 import type { ApplicationPlan } from '@victframework/application';
+import { createProofSummarizeCatalog } from './release.js';
 
 /**
  * The ENTIRE proof application surface, described neutrally.
@@ -244,6 +246,29 @@ export const proofApplication = defineApplication({
   compatibility: { applicationSchema: APPLICATION_DEFINITION_SCHEMA },
 });
 
+export const PROOF_SUMMARIZE_ACTION = 'act.summarize';
+export const proofSummarizeCatalog = createProofSummarizeCatalog(noteInputContract, summaryOutputContract);
+
+/** The Stage 3 authoring surface changes only this readable binding field. */
+export function proofDefinitionWithSummarizeBinding(revision: unknown): ApplicationDefinition {
+  const binding = proofSummarizeCatalog.get(revision);
+  if (!binding) {
+    throw new Error('PROOF_SUMMARIZE_BINDING_UNAVAILABLE');
+  }
+  return defineApplication({
+    ...proofApplication,
+    actions: proofApplication.actions.map((action) =>
+      action.id === PROOF_SUMMARIZE_ACTION && action.kind === 'capability'
+        ? { ...action, capabilityRevision: binding.revision }
+        : action,
+    ),
+  });
+}
+
+function proofCapabilityRef(binding: { readonly id: string; readonly revision: string }) {
+  return { id: binding.id, revision: binding.revision };
+}
+
 /** Available contract/capability/component bindings for compilation. */
 export const proofBindings = {
   contracts: [
@@ -251,17 +276,28 @@ export const proofBindings = {
     { id: 'proof.note.delete', revision: '1' },
     { id: 'proof.summary.output', revision: '1' },
   ],
-  capabilities: [{ id: 'proof.summarize', revision: '1' }],
+  capabilities: [proofCapabilityRef(proofSummarizeCatalog.get('1')!)],
   components: [{ componentId: 'cmp.badge', revision: '1' }],
 } as const;
 
 /** Compile the neutral definition into the immutable plan. */
-export function compileProofPlan(): ApplicationPlan {
+export function compileProofPlan(application: ApplicationDefinition = proofApplication): ApplicationPlan {
+  const summarize = application.actions.find((action) =>
+    action.kind === 'capability' && action.id === PROOF_SUMMARIZE_ACTION,
+  );
+  // The compiler environment has exactly one revision per capability id.
+  // Do not take an arbitrary declared revision as proof it exists.
+  const resolved = summarize?.kind === 'capability'
+    ? proofSummarizeCatalog.get(summarize.capabilityRevision)
+    : undefined;
+  const capabilities = resolved && summarize?.kind === 'capability' && resolved.id === summarize.capabilityId
+    ? [proofCapabilityRef(resolved)]
+    : proofBindings.capabilities;
   const result = compileApplication({
-    application: proofApplication,
+    application,
     resources: [noteResource],
     contracts: proofBindings.contracts,
-    capabilities: proofBindings.capabilities,
+    capabilities,
     components: proofBindings.components,
   });
   if (!result.ok) {

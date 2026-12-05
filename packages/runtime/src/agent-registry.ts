@@ -206,7 +206,12 @@ function validateMemoryPolicyConfig(config: AgentMemoryPolicyArtifact['config'],
     );
   }
   const record = config as unknown as Record<string, unknown>;
-  const allowed: ReadonlySet<string> = new Set(['lastMessages', 'workingMemory', 'semanticRecall']);
+  const allowed: ReadonlySet<string> = new Set([
+    'lastMessages',
+    'workingMemory',
+    'semanticRecall',
+    'managedContext',
+  ]);
   for (const key of Object.keys(record)) {
     if (!allowed.has(key)) {
       throw new VictRuntimeError(
@@ -281,6 +286,26 @@ function validateMemoryPolicyConfig(config: AgentMemoryPolicyArtifact['config'],
       `Memory policy '${id}' must declare 'semanticRecall: false' explicitly in this adapter revision; enabling semantic recall requires an embedding model, which the pinned offline profile does not provide.`,
       { memoryPolicyId: id },
     );
+  }
+  if (record.managedContext !== undefined) {
+    const binding = record.managedContext as Record<string, unknown>;
+    if (
+      !binding ||
+      typeof binding !== 'object' ||
+      Array.isArray(binding) ||
+      Object.keys(binding).some((key) => !['id', 'revision'].includes(key)) ||
+      typeof binding.id !== 'string' ||
+      !binding.id.trim() ||
+      typeof binding.revision !== 'string' ||
+      !binding.revision.trim() ||
+      lastMessages !== false ||
+      workingMemory.enabled !== false
+    )
+      throw new VictRuntimeError(
+        'VICT_AGENT_INVALID_ARTIFACT',
+        'Managed context requires an exact id/revision and disables duplicate adapter history/working-memory injection.',
+        { memoryPolicyId: id },
+      );
   }
 }
 

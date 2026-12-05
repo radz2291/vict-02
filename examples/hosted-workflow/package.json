@@ -1,0 +1,16 @@
+{
+  "name": "hosted-workflow",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Neutral record workflow using public bounded-host and PostgreSQL exports without Mastra.",
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@victframework/hosted": "0.4.0-rc.1",
+    "@victframework/store-postgres": "0.4.0-rc.1",
+    "@victframework/runtime": "0.4.0-rc.1",
+    "@victframework/sdk": "0.4.0-rc.1"
+  }
+}

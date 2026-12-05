@@ -1,3 +1,4 @@
+import { captureRuntimeStoreSnapshot, restoreRuntimeStoreSnapshot, type RuntimeStoreSnapshot } from './store-snapshot.js';
 import type { ExecutionMode, KernelEvent } from '@victframework/kernel';
 import type { PayloadRetention } from './types.js';
 import type {
@@ -51,15 +52,18 @@ interface InternalRun {
  * no half-state behind.
  */
 export interface InMemoryStoresOptions {
+  readonly snapshot?: RuntimeStoreSnapshot;
   /** Test-only fault hooks; inert when omitted. */
   readonly faults?: TransitionFaultHooks;
 }
 
-export function createInMemoryStores(options: InMemoryStoresOptions = {}): VictStores {
+export function createInMemoryStores(options: InMemoryStoresOptions = {}): VictStores & { exportSnapshot(): RuntimeStoreSnapshot } {
   const faults = options.faults;
   const activations = new Map<string, StoredActivation>();
   const selections = new Map<string, ActivationSelection>();
   const runs = new Map<string, InternalRun>();
+  const orchestrationSnapshots = new Map<string, RuntimeStoreSnapshot>();
+  restoreRuntimeStoreSnapshot(options.snapshot, 'vict-stores@1', { activations, selections, runs, orchestrationSnapshots });
 
   const requireActivation = (activationVersion: string, operation: string): StoredActivation => {
     const found = activations.get(activationVersion);
@@ -535,6 +539,7 @@ export function createInMemoryStores(options: InMemoryStoresOptions = {}): VictS
   };
 
   const orchestration = createInMemoryOrchestrationStore({
+    snapshot: orchestrationSnapshots.get('orchestration'),
     faults:
       faults === undefined
         ? undefined
@@ -543,7 +548,10 @@ export function createInMemoryStores(options: InMemoryStoresOptions = {}): VictS
             beforeCommit: (operation) => faults.beforeCommit?.({ runId: operation } as never),
           },
   });
-  return { catalog, execution, orchestration };
+  return { catalog, execution, orchestration, exportSnapshot: () => {
+    orchestrationSnapshots.set('orchestration', orchestration.exportSnapshot());
+    return captureRuntimeStoreSnapshot('vict-stores@1', { activations, selections, runs, orchestrationSnapshots });
+  } };
 }
 
 const ALL_RUN_STATUSES: readonly StoredRunStatus[] = ['running', 'completed', 'failed', 'blocked'];

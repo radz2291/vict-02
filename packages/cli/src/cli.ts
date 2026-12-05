@@ -21,6 +21,7 @@
 
 import { readFileSync, statSync } from 'node:fs';
 import { VictCliError, VictHttpClient } from './client.js';
+import { runDescriptionCommand } from './description.js';
 import { runCheckCommand, runVocabularyCommand } from './check.js';
 import {
   buildConfirmedPayload,
@@ -28,6 +29,7 @@ import {
   buildPrepareEnvelope,
   CLI_COMMANDS,
   CONFIRM_FLAG,
+  CONFIRM_KEY_FLAG,
   confirmationUsageGuidance,
   fillPath,
   parsePrepareRevision,
@@ -56,11 +58,17 @@ Connection:
   --token TOKEN      bearer token (or $VICT_TOKEN)
   --file PATH        JSON payload file for propose/publish/mutate commands
   --json             print the raw command envelope as JSON
+  --key KEY          idempotency key for remote POST; reuse for the same attempt
 
 Commands:
 ${Object.entries(CLI_COMMANDS)
   .map(([name, spec]) => `  ${name.padEnd(22)} ${spec.description}`)
   .join('\n')}
+
+Local description tools (no server required):
+  briefing <snapshot.json> [--json]  show source, coverage and structural entry points
+  trace <snapshot.json> <key> <upstream|downstream> [--json]
+          [--depth N] [--nodes N] [--edges N]  traverse declared relationships only
 
 Local authoring tools (no server required):
   check <file> [--json]  compile an Application Definition and print
@@ -73,6 +81,154 @@ Local authoring tools (no server required):
 The CLI consumes the versioned VICT command surface over HTTP only; it
 never reads stores directly and never bypasses governance. The local
 authoring commands compile only — they never execute author handlers.`;
+
+function invalidDraftArguments(io: VictCliIo, jsonOut: boolean): 1 {
+  const error = 'INVALID_DRAFT_ARGUMENTS';
+  if (jsonOut) io.stdout(JSON.stringify({ ok: false, command: 'draft', error }));
+  else io.stderr('vict: ' + error);
+  return 1;
+}
+
+async function runDraftCommand(
+  parsed: ReturnType<typeof parse>,
+  io: VictCliIo,
+  client: VictHttpClient,
+): Promise<number> {
+  const [verb, first, second] = parsed.positionals;
+  const invalid = () => invalidDraftArguments(io, parsed.jsonOut);
+  if (
+    parsed.file !== undefined ||
+    Object.keys(parsed.flags).some((field) => field !== 'endpoint' && field !== 'token') ||
+    first === undefined ||
+    (verb !== 'propose' && verb !== 'bind' && verb !== 'check' && verb !== 'apply')
+  ) {
+    return invalid();
+  }
+
+  let payload: Record<string, unknown>;
+  if (verb === 'propose') {
+    if (
+      parsed.positionals.length !== 3 ||
+      first.trim() === '' ||
+      first.length > 2048 ||
+      second === undefined ||
+      !/^\d{1,5}$/.test(second) ||
+      Number(second) > 65535
+    ) {
+      return invalid();
+    }
+    payload = { structuralKey: first, position: Number(second) };
+  } else if (verb === 'bind') {
+    if (
+      parsed.positionals.length !== 3 ||
+      first.trim() === '' ||
+      first.length > 2048 ||
+      second === undefined ||
+      !/^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/.test(second)
+    ) return invalid();
+    payload = { structuralKey: first, bindingRevision: second };
+  } else {
+    if (
+      parsed.positionals.length !== 2 ||
+      !/^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/.test(first)
+    ) {
+      return invalid();
+    }
+    payload = { proposalHandle: first };
+  }
+
+  const command = 'draft ' + verb;
+  const spec = CLI_COMMANDS[command]!;
+  try {
+    const raw = await client.request(spec.method, spec.path, { payload });
+    const data = projectDraftResult(verb, raw, payload);
+    if (data === undefined) return failDraftCommand('VICT_CLI_MALFORMED_RESPONSE', command, parsed.jsonOut, io);
+    io.stdout(JSON.stringify(parsed.jsonOut ? { ok: true, command, data } : data, null, 2));
+    return 0;
+  } catch (error) {
+    const received = error instanceof VictCliError ? error.code : 'VICT_CLI_TRANSPORT';
+    const code = DRAFT_ERROR_CODES.has(received) ? received : 'VICT_CLI_UNKNOWN_ERROR';
+    return failDraftCommand(code, command, parsed.jsonOut, io);
+  }
+}
+
+const DRAFT_ERROR_CODES = new Set([
+  'VICT_DRAFT_DENIED',
+  'VICT_DRAFT_INVALID',
+  'VICT_DRAFT_STALE',
+  'VICT_DRAFT_UNAVAILABLE',
+  'VICT_DRAFT_NOT_FOUND',
+  'VICT_DRAFT_CANCELLED',
+  'VICT_ACTOR_SCOPE_DENIED',
+  'VICT_AUTH_TOKEN_MISSING',
+  'VICT_AUTH_TOKEN_UNKNOWN',
+  'VICT_AUTH_MALFORMED',
+  'VICT_HTTP_ROUTE_UNKNOWN',
+  'VICT_CLI_TRANSPORT',
+  'VICT_CLI_MALFORMED_RESPONSE',
+]);
+
+function failDraftCommand(code: string, command: string, jsonOut: boolean, io: VictCliIo): number {
+  if (jsonOut) io.stdout(JSON.stringify({ ok: false, command, error: code }));
+  else io.stderr('vict: ' + code);
+  return code === 'VICT_CLI_TRANSPORT' || code === 'VICT_CLI_MALFORMED_RESPONSE' ? 3 : 2;
+}
+
+function projectDraftResult(
+  verb: 'propose' | 'bind' | 'check' | 'apply',
+  data: Record<string, unknown>,
+  payload: Record<string, unknown>,
+) {
+  const { draftRevision } = data;
+  if (typeof draftRevision !== 'number' || !Number.isSafeInteger(draftRevision) || draftRevision < 0) {
+    return undefined;
+  }
+  if (verb === 'apply') {
+    const { status, editDigest } = data;
+    return status === 'applied' && typeof editDigest === 'string' && /^[a-f0-9]{64}$/.test(editDigest)
+      ? { status, draftRevision, editDigest }
+      : undefined;
+  }
+  const { proposalHandle, candidateApplicationVersion, kind, fromIndex, toIndex } = data;
+  const id = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/;
+  if (
+    typeof proposalHandle !== 'string' || !id.test(proposalHandle) ||
+    typeof candidateApplicationVersion !== 'string' || !id.test(candidateApplicationVersion) ||
+    (verb === 'check' && proposalHandle !== payload.proposalHandle)
+  ) return undefined;
+
+  if (kind === 'binding' && verb !== 'propose') {
+    const { fromBindingRevision, toBindingRevision, candidateReleaseVersion } = data;
+    if (
+      typeof fromBindingRevision !== 'string' || !id.test(fromBindingRevision) ||
+      typeof toBindingRevision !== 'string' || !id.test(toBindingRevision) ||
+      fromBindingRevision === toBindingRevision ||
+      (verb === 'bind' && toBindingRevision !== payload.bindingRevision) ||
+      typeof candidateReleaseVersion !== 'string' || !id.test(candidateReleaseVersion)
+    ) return undefined;
+    return {
+      kind, proposalHandle, draftRevision, fromBindingRevision, toBindingRevision,
+      candidateApplicationVersion, candidateReleaseVersion,
+    };
+  }
+  if (kind !== undefined || verb === 'bind') return undefined;
+
+  const isIndex = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 65535;
+  return isIndex(fromIndex) && isIndex(toIndex)
+    ? { proposalHandle, draftRevision, fromIndex, toIndex, candidateApplicationVersion }
+    : undefined;
+
+}
+
+class CliArgumentError extends Error {
+  constructor(
+    message: string,
+    readonly command: string | undefined,
+  ) {
+    super(message);
+  }
+}
 
 /** Parse argv into (command, flags, positionals, file, jsonOut). */
 function parse(argv: readonly string[]): {
@@ -103,7 +259,7 @@ function parse(argv: readonly string[]): {
     if (arg === '--file') {
       const value = argv[index + 1];
       if (value === undefined) {
-        throw new Error('--file requires a path.');
+        throw new CliArgumentError('--file requires a path.', positionals[0]);
       }
       file = value;
       index += 2;
@@ -112,7 +268,10 @@ function parse(argv: readonly string[]): {
     if (arg === '--endpoint' || arg === '--token') {
       const value = argv[index + 1];
       if (value === undefined) {
-        throw new Error(`${arg} requires a value.`);
+        throw new CliArgumentError(
+          arg === '--endpoint' ? '--endpoint requires a value.' : '--token requires a value.',
+          positionals[0],
+        );
       }
       flags[arg.slice(2)] = value;
       index += 2;
@@ -122,7 +281,7 @@ function parse(argv: readonly string[]): {
       const name = arg.slice(2);
       const value = argv[index + 1];
       if (value === undefined || value.startsWith('--')) {
-        throw new Error(`--${name} requires a value.`);
+        throw new CliArgumentError('An option requires a value.', positionals[0]);
       }
       flags[name] = value;
       index += 2;
@@ -182,6 +341,19 @@ export async function runVictCli(
   try {
     parsed = parse(argv);
   } catch (error) {
+    if (
+      error instanceof CliArgumentError &&
+      (error.command === 'briefing' || error.command === 'trace')
+    ) {
+      const errorCode = 'INVALID_DESCRIPTION_ARGUMENTS';
+      if (argv.includes('--json'))
+        io.stdout(JSON.stringify({ ok: false, command: error.command, error: errorCode }));
+      else io.stderr('vict: ' + errorCode);
+      return 1;
+    }
+    if (error instanceof CliArgumentError && error.command === 'draft') {
+      return invalidDraftArguments(io, argv.includes('--json'));
+    }
     io.stderr(`vict: ${(error as Error).message}`);
     io.stderr(USAGE);
     return 1;
@@ -192,6 +364,16 @@ export async function runVictCli(
   }
   // Local authoring tools run server-free BEFORE the endpoint requirement;
   // every other command keeps its exact operator behavior below.
+  if (parsed.command === 'briefing' || parsed.command === 'trace') {
+    return runDescriptionCommand(
+      parsed.command,
+      parsed.positionals,
+      parsed.flags,
+      parsed.file,
+      io,
+      parsed.jsonOut,
+    );
+  }
   if (parsed.command === 'check') {
     return runCheckCommand(parsed.positionals, io, { jsonOut: parsed.jsonOut });
   }
@@ -204,6 +386,9 @@ export async function runVictCli(
     io.stderr('vict: --endpoint and --token (or $VICT_ENDPOINT / $VICT_TOKEN) are required.');
     return 1;
   }
+  if (parsed.command === 'draft') {
+    return runDraftCommand(parsed, io, new VictHttpClient({ endpoint, token }));
+  }
   const resolved = resolveCommand(parsed.command, parsed.positionals[0]);
   if (resolved === undefined) {
     io.stderr(`vict: unknown command '${parsed.command}'.`);
@@ -212,6 +397,15 @@ export async function runVictCli(
   }
   const { spec, key } = resolved;
   const flags = { ...parsed.flags };
+  const explicitPostKey = spec.method === 'POST' && spec.confirmation === undefined
+    ? flags[CONFIRM_KEY_FLAG]
+    : undefined;
+  // Keep the existing generated fallback when no key is provided. Passing
+  // a distinct key explicitly names a new attempt, not a replay of denial.
+  if (explicitPostKey !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(explicitPostKey)) {
+    io.stderr('vict: --key requires a bounded Idempotency-Key.');
+    return 1;
+  }
   // Stage 9 G2 — receipt-gated commands: the one-step shape is REPLACED.
   // Without exactly one of the two steps the command fails as a usage
   // error BEFORE any network call.
@@ -308,7 +502,10 @@ export async function runVictCli(
         bodyMembers: { confirmation: { receiptId: flags['confirm'] as string } },
       });
     } else {
-      data = await client.request('POST', path, { payload });
+      data = await client.request('POST', path, {
+        payload,
+        ...(explicitPostKey !== undefined ? { idempotencyKey: explicitPostKey } : {}),
+      });
     }
     if (parsed.jsonOut) {
       io.stdout(JSON.stringify({ ok: true, command: key, data }, null, 2));

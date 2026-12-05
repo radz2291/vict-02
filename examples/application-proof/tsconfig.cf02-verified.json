@@ -1,0 +1,24 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    ".svelte-kit/ambient.d.ts",
+    ".svelte-kit/non-ambient.d.ts",
+    ".svelte-kit/types/**/$types.d.ts",
+    "src/**/*.ts",
+    "src/**/*.svelte",
+    "test/operator*.ts"
+  ],
+  "compilerOptions": {
+    "skipLibCheck": true,
+    "paths": {
+      "$lib": ["./src/lib"],
+      "$lib/*": ["./src/lib/*"],
+      "$app/types": ["./.svelte-kit/types/index.d.ts"],
+      "@victframework/application": ["../../packages/application/dist/index.d.ts"],
+      "@victframework/application/renderer": ["../../packages/application/dist/renderer.d.ts"],
+      "@victframework/application/testing": ["../../packages/application/dist/testing.d.ts"],
+      "@victframework/runtime": ["../../packages/runtime/dist/index.d.ts"],
+      "@victframework/sdk": ["../../packages/sdk/dist/index.d.ts"]
+    }
+  }
+}

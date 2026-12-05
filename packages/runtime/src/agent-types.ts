@@ -108,6 +108,8 @@ export interface AgentMemoryPolicyConfig {
   };
   /** Must be explicitly `false` in this adapter revision. */
   readonly semanticRecall: false;
+  /** Optional exact binding to an adapter-owned managed context composition. */
+  readonly managedContext?: { readonly id: string; readonly revision: string };
 }
 
 /** Memory-policy artifact bound to an exact revision. */

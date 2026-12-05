@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest';
+import { runVictCli } from '@victframework/cli';
 import { bearer, get, httpFixture, post, userToken, operatorToken } from './fixtures.js';
 
 /**
@@ -135,6 +136,59 @@ describe('versioned HTTP commands (real HTTP)', () => {
     }
   });
 
+  it('retains and validates the exact release occurrence over the typed HTTP command boundary', async () => {
+    const f = await fixture();
+    const applicationId = 'app.http-occurrence';
+    const releaseVersion = 'http-occurrence-release';
+    await f.stores.control.publishRelease({
+      applicationId,
+      releaseVersion,
+      applicationVersion: 'http-occurrence-v1',
+      rendererIdentity: 'renderer@1',
+      componentRegistryIdentity: 'registry@1',
+      dataAdapterIdentity: 'adapter@1',
+      activationBinding: 'none',
+      publishedByActorId: 'actor-user',
+      publishedAt: 1,
+      contentHash: 'fixture-hash',
+    });
+    const changesetId = 'cs-http-occurrence';
+    const payload = {
+      changesetId,
+      base: {
+        kind: 'release',
+        subjectId: applicationId,
+        expectedVersion: 'none',
+        expectedSelectionRevision: 'none',
+      },
+      operations: [{ kind: 'select-release', applicationId, releaseVersion }],
+      rationale: 'Test occurrence on the wire',
+      riskClass: 'low',
+      requiredApproverCount: 1,
+      expiresAt: Date.now() + 3_600_000,
+    };
+    const header = (key: string) => ({ ...bearer(userToken()), 'idempotency-key': key });
+    const result = await post(
+      f.port,
+      '/vict/v1/changesets',
+      { payload },
+      header('http-occ-propose'),
+    );
+    expect(result.status).toBe(200);
+    expect(JSON.stringify(result.body)).toContain('"expectedSelectionRevision":"none"');
+    const check = await post(
+      f.port,
+      '/vict/v1/changesets/check',
+      { payload: { changesetId, kind: 'validation' } },
+      header('http-occ-check'),
+    );
+    expect(check.status).toBe(200);
+    expect(check.body.data).toMatchObject({
+      run: { outcome: 'passed', observedBase: { expectedSelectionRevision: 'none' } },
+    });
+    expect(await f.stores.control.listReleaseSelections(applicationId)).toEqual([]);
+  });
+
   it('a complete changeset lifecycle runs over HTTP with attribution', async () => {
     const f = await fixture();
     const proposed = await post(
@@ -185,6 +239,29 @@ describe('versioned HTTP commands (real HTTP)', () => {
       { ...bearer(userToken()), 'idempotency-key': 'http-lifecycle-evidence' },
     );
     expect(evidence.status).toBe(200);
+    const runCommit = async (key: string) => {
+      const errors: string[] = [];
+      const code = await runVictCli(['changeset', 'commit', 'cs-http-1', '--key', key], {
+        stdout: () => {},
+        stderr: (line) => errors.push(line),
+      }, {
+        endpoint: 'http://127.0.0.1:' + f.port,
+        token: userToken().slice('Bearer '.length),
+      });
+      return { code, errors };
+    };
+    const invalidKey = 'proof-only/invalid-key';
+    const invalid = await runCommit(invalidKey);
+    expect(invalid).toEqual({ code: 1, errors: ['vict: --key requires a bounded Idempotency-Key.'] });
+    const deniedKey = 'http-lifecycle-commit-unapproved';
+    const denied = await runCommit(deniedKey);
+    expect(denied.code).toBe(2);
+    expect(denied.errors.join(' ')).toContain('VICT_CONTROL_CHANGESET_NOT_APPROVED');
+    expect(await f.stores.commandIdempotency.getReceipt({
+      actorId: 'actor-user', command: 'changeset.commit', idempotencyKey: deniedKey,
+    })).toMatchObject({ status: 'failed', responseCode: 'VICT_CONTROL_CHANGESET_NOT_APPROVED' });
+    expect(await f.stores.control.listReleaseSelections('app.http')).toEqual([]);
+
     const decided = await post(
       f.port,
       '/vict/v1/changesets/decide',
@@ -192,13 +269,15 @@ describe('versioned HTTP commands (real HTTP)', () => {
       { ...bearer(userToken()), 'idempotency-key': 'http-lifecycle-decide' },
     );
     expect(decided.status).toBe(200);
-    const committed = await post(
-      f.port,
-      '/vict/v1/changesets/commit',
-      { payload: { changesetId: 'cs-http-1' } },
-      { ...bearer(userToken()), 'idempotency-key': 'http-lifecycle-commit' },
-    );
-    expect(committed.status).toBe(200);
+    // Approval is new information, not a retry of the denied command.
+    expect(await runCommit(deniedKey)).toEqual(denied);
+    const approvedKey = 'http-lifecycle-commit-approved';
+    expect(await runCommit(approvedKey)).toEqual({ code: 0, errors: [] });
+    expect(await runCommit(approvedKey)).toEqual({ code: 0, errors: [] });
+    expect(await f.stores.commandIdempotency.getReceipt({
+      actorId: 'actor-user', command: 'changeset.commit', idempotencyKey: approvedKey,
+    })).toMatchObject({ status: 'completed', attempts: 1 });
+    expect(await f.stores.control.listReleaseSelections('app.http')).toHaveLength(1);
     const selected = await get(
       f.port,
       '/vict/v1/releases/selected?applicationId=app.http',
@@ -209,7 +288,7 @@ describe('versioned HTTP commands (real HTTP)', () => {
     const audit = await f.controlPlane.auditTrail({ subjectId: 'cs-http-1' });
     const actions = audit.map((event) => event.action);
     expect(actions).toContain('changeset.proposed');
-    expect(actions).toContain('changeset.committed');
+    expect(actions.filter((action) => action === 'changeset.committed')).toHaveLength(1);
   });
 
   it('cross-actor turn inspection and approval are denied', async () => {

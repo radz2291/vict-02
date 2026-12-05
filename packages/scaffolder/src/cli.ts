@@ -1,54 +1,138 @@
 #!/usr/bin/env node
-/**
- * Minimal CLI entry for the Vict application-host scaffolder.
- *
- * Usage: vict-scaffold <targetDir> <appName> [packageName] [--release-set <file.json>]
- *
- * The release-set JSON maps platform package names to EXACT dependency
- * specs, e.g.:
- *   { "@victframework/sdk": "0.3.1", "@victframework/runtime": "0.3.1", ... }
- * The scaffolder never invents or defaults platform versions: an explicit
- * release-set selection covering the packages the generated host imports
- * (application, appdata-sqlite, ui-svelte, runtime, sdk,
- * store-sqlite) is REQUIRED.
- */
-import { readFileSync } from 'node:fs';
-import { scaffoldVictApp } from './index.js';
+/** Legacy scaffolding remains available; agent composition selects a host explicitly. */
+import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
+import {
+  APPLICATION_PLAYBOOK_CATALOG,
+  compileApplicationPlaybook,
+} from '@victframework/application';
+import { SCAFFOLD_HOST_CATALOG, scaffoldVictApp, scaffoldVictHost } from './index.js';
 
 const argv = process.argv.slice(2);
-const positional: string[] = [];
-let releaseSetPath: string | undefined;
-for (let index = 0; index < argv.length; index += 1) {
-  if (argv[index] === '--release-set') {
-    releaseSetPath = argv[index + 1];
-    index += 1;
-  } else {
-    positional.push(argv[index] as string);
+
+function readJson(path: string): unknown {
+  if (!statSync(path).isFile()) throw Error('INVALID_JSON_INPUT');
+  const fd = openSync(path, 'r');
+  try {
+    const maxBytes = 256 * 1024;
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > maxBytes) throw Error('INVALID_JSON_INPUT');
+    const buffer = Buffer.alloc(maxBytes + 1);
+    let bytes = 0;
+    while (bytes < buffer.length) {
+      const count = readSync(fd, buffer, bytes, buffer.length - bytes, null);
+      if (count === 0) break;
+      bytes += count;
+    }
+    if (bytes !== stat.size || bytes > maxBytes) throw Error('INVALID_JSON_INPUT');
+    return JSON.parse(
+      new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, bytes)),
+    ) as unknown;
+  } finally {
+    closeSync(fd);
   }
 }
+
+if (argv[0] === 'catalog' && argv.length === 1) {
+  console.log(
+    JSON.stringify(
+      {
+        playbooks: APPLICATION_PLAYBOOK_CATALOG,
+        hosts: SCAFFOLD_HOST_CATALOG,
+      },
+      null,
+      2,
+    ),
+  );
+  process.exit(0);
+}
+if (argv[0] === 'playbook' && argv.length === 2 && argv[1] !== undefined) {
+  try {
+    const result = compileApplicationPlaybook(readJson(argv[1]));
+    if (!result.ok) {
+      console.error(JSON.stringify(result));
+      process.exit(1);
+    }
+    // The portable declaration, not a rendering plan, can travel between hosts.
+    console.log(
+      JSON.stringify({
+        ...result.provenance,
+        applicationVersion: result.plan.applicationVersion,
+        declaration: JSON.parse(result.declarationJson) as unknown,
+      }),
+    );
+    process.exit(0);
+  } catch {
+    console.error(JSON.stringify({ ok: false, code: 'INVALID_JSON_INPUT' }));
+    process.exit(2);
+  }
+}
+
+function usage(): never {
+  console.error(
+    'Usage: vict-scaffold <targetDir> <appName> [packageName] --release-set <file.json>' +
+      ' [--host sveltekit-sqlite@1] [--playbook <request.json>] [--json]\n' +
+      '       vict-scaffold catalog | playbook <request.json>',
+  );
+  process.exit(2);
+}
+
+const positional: string[] = [];
+const flags = new Map<string, string>();
+let jsonOutput = false;
+const validFlags = new Set(['--release-set', '--host', '--playbook']);
+for (let index = 0; index < argv.length; index += 1) {
+  const item = argv[index];
+  if (item === undefined) usage();
+  if (item === '--json') {
+    if (jsonOutput) usage();
+    jsonOutput = true;
+  } else if (item.startsWith('--')) {
+    const value = argv[++index];
+    if (!validFlags.has(item) || flags.has(item) || value === undefined || value.startsWith('--')) {
+      usage();
+    }
+    flags.set(item, value);
+  } else positional.push(item);
+}
+
 const [targetDir, appName, packageName] = positional;
-if (targetDir === undefined || appName === undefined) {
-  console.error(
-    'Usage: vict-scaffold <targetDir> <appName> [packageName] [--release-set <file.json>]',
-  );
-  process.exit(2);
-}
-if (releaseSetPath === undefined) {
-  console.error(
-    'An explicit release set is required: pass --release-set <file.json> mapping @victframework package names to exact specs.',
-  );
-  process.exit(2);
-}
-let platformDependencies: Record<string, string>;
+const releasePath = flags.get('--release-set');
+const hostLane = flags.get('--host');
+const playbookPath = flags.get('--playbook');
+if (
+  targetDir === undefined ||
+  appName === undefined ||
+  releasePath === undefined ||
+  positional.length > 3 ||
+  (playbookPath !== undefined && hostLane === undefined)
+)
+  usage();
+
+let platformDependencies: Readonly<Record<string, string>>;
+let playbook: unknown;
 try {
-  platformDependencies = JSON.parse(readFileSync(releaseSetPath, 'utf8')) as Record<string, string>;
+  platformDependencies = readJson(releasePath) as Readonly<Record<string, string>>;
+  playbook = playbookPath === undefined ? undefined : readJson(playbookPath);
 } catch {
-  console.error(`Refused: the release-set file '${releaseSetPath}' is not readable JSON.`);
+  console.error(
+    jsonOutput
+      ? JSON.stringify({ status: 'refused', reason: 'INVALID_JSON_INPUT' })
+      : 'Refused: INVALID_JSON_INPUT',
+  );
   process.exit(2);
 }
-const result = scaffoldVictApp({ targetDir, appName, packageName, platformDependencies });
+
+const options = { targetDir, appName, packageName, platformDependencies };
+const result =
+  hostLane === undefined
+    ? scaffoldVictApp(options)
+    : scaffoldVictHost({ ...options, hostLane, playbook });
+if (jsonOutput) {
+  console.log(JSON.stringify(result));
+  process.exit(result.status === 'created' || result.status === 'unchanged' ? 0 : 1);
+}
 if (result.status === 'created') {
-  console.log(`Created ${result.files.length} files in ${targetDir}.`);
+  console.log('Created ' + result.files.length + ' files.');
   process.exit(0);
 }
 if (result.status === 'unchanged') {
@@ -57,10 +141,8 @@ if (result.status === 'unchanged') {
 }
 if (result.status === 'conflict') {
   console.error('Refusing to overwrite existing files:');
-  for (const conflict of result.conflicts) {
-    console.error(`  - ${conflict}`);
-  }
+  for (const conflict of result.conflicts) console.error('  - ' + conflict);
   process.exit(1);
 }
-console.error(`Refused: ${result.reason}`);
+console.error('Refused: ' + result.reason);
 process.exit(1);

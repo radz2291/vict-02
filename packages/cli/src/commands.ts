@@ -43,6 +43,34 @@ export const CONFIRM_KEY_FLAG = 'key';
 export const EXPECTED_REVISION_FLAG = 'expectedRevision';
 
 export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = {
+  'draft propose': {
+    method: 'POST',
+    path: '/vict/v1/draft/operator/propose',
+    flags: [],
+    positionals: ['structuralKey', 'position'],
+    description: 'Propose a draft reorder on an opted-in host (key and zero-based position).',
+  },
+  'draft bind': {
+    method: 'POST',
+    path: '/vict/v1/draft/operator/bind',
+    flags: [],
+    positionals: ['structuralKey', 'bindingRevision'],
+    description: 'Propose an allowlisted binding revision on an opted-in draft host.',
+  },
+  'draft check': {
+    method: 'POST',
+    path: '/vict/v1/draft/operator/check',
+    flags: [],
+    positionals: ['proposalHandle'],
+    description: 'Check a draft reorder by opaque proposal handle without applying it.',
+  },
+  'draft apply': {
+    method: 'POST',
+    path: '/vict/v1/draft/operator/apply',
+    flags: [],
+    positionals: ['proposalHandle'],
+    description: 'Apply an exact checked draft edit. Does not approve or release.',
+  },
   'confirmation get': {
     method: 'GET',
     path: '/vict/v1/confirmations/:receiptId',

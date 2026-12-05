@@ -1,13 +1,22 @@
-import { defineCapability } from '@victframework/sdk';
 import {
   createInMemoryApplicationData,
+  type LocalInstallationAuthorities,
   type ApplicationDataAdapter,
   type ActionResult,
   type FrozenApplicationRelease,
+  type ApplicationPlan,
+  type LocalMountedApplication,
 } from '@victframework/application';
-import { createRuntime } from '@victframework/runtime';
-import { compileProofPlan, noteInputContract, noteResource, summaryOutputContract } from './definition.js';
-import { compileProofRelease } from './release.js';
+import { createInMemoryStores, createRuntime } from '@victframework/runtime';
+import {
+  compileProofPlan,
+  noteInputContract,
+  noteResource,
+  proofDefinitionWithSummarizeBinding,
+  PROOF_SUMMARIZE_ACTION,
+  proofSummarizeCatalog,
+} from './definition.js';
+import { compileProofRelease, PROOF_SUMMARIZE_CAPABILITY } from './release.js';
 import { createProofComponentRegistry, createProofRenderer } from '$lib/host/proof-renderer.js';
 
 /**
@@ -27,66 +36,74 @@ import { createProofComponentRegistry, createProofRenderer } from '$lib/host/pro
  * visibility of any button) denies it.
  */
 
-/**
- * The proof's REAL VICT capability. CONT-001: it declares BOTH an input
- * contract (the neutral note contract) and an output contract; the runtime
- * validates both. Invalid capability output fails safely before reaching
- * HTTP or the DOM.
- */
-const summarize = defineCapability({
-  id: 'proof.summarize',
-  revision: '1',
-  effect: 'pure',
-  input: noteInputContract,
-  output: summaryOutputContract,
-  invoke: (input: { id: string; title: string }) => ({
-    summary: `${input.title} (${input.title.length} chars)`,
-  }),
-});
+/** Resolve the actual executable revision from the immutable plan, never latest. */
+function resolveSummarize(plan: ApplicationPlan) {
+  const action = plan.actions[PROOF_SUMMARIZE_ACTION];
+  if (action?.kind !== 'capability' || action.capabilityId !== PROOF_SUMMARIZE_CAPABILITY) {
+    throw new Error('PROOF_SUMMARIZE_BINDING_UNAVAILABLE');
+  }
+  const capability = proofSummarizeCatalog.get(action.capabilityRevision);
+  if (!capability) throw new Error('PROOF_SUMMARIZE_BINDING_UNAVAILABLE');
+  const { input, output } = capability;
+  if (!input || !output || capability.id !== action.capabilityId || capability.revision !== action.capabilityRevision ||
+      input.id !== action.inputContractId || output.id !== action.outputContractId ||
+      (action.inputContractRevision !== undefined && action.inputContractRevision !== input.revision) ||
+      (action.outputContractRevision !== undefined && action.outputContractRevision !== output.revision)) {
+    throw new Error('PROOF_SUMMARIZE_BINDING_INCOMPATIBLE');
+  }
+  return { action, capability, inputContract: input };
+}
 
-/** Capabilities the runtime exposes to the proof. */
-function buildRuntime() {
-  const runtime = createRuntime();
-  runtime.registerCapability(summarize);
-  // The node-level input override makes the run cross the SAME declared
-  // neutral contract the form uses.
-  runtime.registerContract(noteInputContract);
-  return runtime;
+export interface ProofServerOptions {
+  /** Keep the actual data adapter installed across local release changes. */
+  readonly dataAdapter?: ApplicationDataAdapter;
+}
+
+export interface ProofExecutionHost {
+  readonly plan: ApplicationPlan;
+  readonly dataAdapter: ApplicationDataAdapter;
+  readonly releaseVersion: string;
+  readonly activationVersion: string;
+  readonly dispatch: (actionId: string, input?: unknown) => Promise<ActionResult>;
+  readonly listNotes: () => Promise<readonly Readonly<Record<string, unknown>>[]>;
+  readonly runCount: () => Promise<number>;
 }
 
 /** The authorization profile of this deployment (server-side only). */
 export const serverGrants = ['notes.create'];
 
-export function createProofServer() {
-  const runtime = buildRuntime();
+export function createProofServer(plan = compileProofPlan(), options: ProofServerOptions = {}) {
+  const { action, capability, inputContract } = resolveSummarize(plan);
+  const stores = createInMemoryStores();
+  const runtime = createRuntime({ stores });
+  // A release-private runtime receives only this declaration's exact revision.
+  // Preparing a new release never touches the serving runtime or catalog.
+  runtime.registerCapability(capability);
   // The adapter receives EXPLICIT contract bindings: it parses mutation
   // input through the declared exact contract itself — the typed boundary
   // is preserved even for direct adapter calls, never only at the server.
-  const data: ApplicationDataAdapter = createInMemoryApplicationData([noteResource], {
+  const data = options.dataAdapter ?? createInMemoryApplicationData([noteResource], {
     contracts: [noteInputContract],
   });
 
   /** The compiled plan (immutable) shared with the generic host. */
   const activeGraphId = 'g.proof.summarize';
-  let activationReady = false;
   let selectedActivationVersion: string | undefined;
+  let activationPending: Promise<string> | undefined;
 
-  const ensureActivation = async (): Promise<string> => {
-    if (activationReady) {
-      return selectedActivationVersion as string;
-    }
-    const activation = await runtime.activate({
-      id: activeGraphId,
-      entry: 'only',
-      nodes: [{ id: 'only', capability: 'proof.summarize', input: 'proof.note.input' }],
-      edges: [],
-    });
-    if (!activation.ok) {
-      throw new Error('proof capability activation failed');
-    }
-    selectedActivationVersion = activation.activationVersion;
-    activationReady = true;
-    return selectedActivationVersion;
+  const ensureActivation = (): Promise<string> => {
+    activationPending ??= (async () => {
+      const activation = await runtime.activate({
+        id: activeGraphId,
+        entry: 'only',
+        nodes: [{ id: 'only', capability: action.capabilityId, input: action.inputContractId }],
+        edges: [],
+      });
+      if (!activation.ok) throw new Error('PROOF_SUMMARIZE_ACTIVATION_INVALID');
+      selectedActivationVersion = activation.activationVersion;
+      return activation.activationVersion;
+    })();
+    return activationPending;
   };
 
   /**
@@ -130,13 +147,19 @@ export function createProofServer() {
         }
         return { ok: true, value: null };
       }
-      if (actionId === 'act.summarize') {
-        await ensureActivation();
-        const parsed = noteInputContract.parse(input);
+      if (actionId === action.id) {
+        const parsed = inputContract.parse(input);
         if (!parsed.ok) {
           return { ok: false, code: 'CONTRACT_REJECTED', message: 'Summarize needs a valid note.' };
         }
+        const activationVersion = await ensureActivation();
+        if (runtime.activeGraph()?.activationVersion !== activationVersion) {
+          return { ok: false, code: 'RUN_FAILED', message: 'The exact release activation is not selected.' };
+        }
         const run = await runtime.run(parsed.value, { mode: 'normal' });
+        if (run.activationVersion !== activationVersion) {
+          return { ok: false, code: 'RUN_FAILED', message: 'The run did not use the exact release activation.' };
+        }
         if (run.status !== 'completed') {
           return { ok: false, code: 'RUN_FAILED', message: `The Vict run ended '${run.status}'.` };
         }
@@ -157,18 +180,74 @@ export function createProofServer() {
    * renderer, component registry, adapter, and activation selection —
    * never copied from the manifest (RE-AUDIT MED-04-G-R trust boundary).
    */
+  const renderer = createProofRenderer(dispatch);
+  const componentRegistry = createProofComponentRegistry();
   let compiledRelease: FrozenApplicationRelease | undefined;
   const release = async (): Promise<FrozenApplicationRelease> => {
     const activationVersion = await ensureActivation();
+    if (runtime.activeGraph()?.activationVersion !== activationVersion) {
+      throw new Error('PROOF_SUMMARIZE_ACTIVATION_UNSELECTED');
+    }
     compiledRelease ??= compileProofRelease({
-      plan: compileProofPlan(),
-      renderer: createProofRenderer(dispatch),
-      componentRegistry: createProofComponentRegistry(),
-      dataAdapter: data as Pick<ApplicationDataAdapter, 'id' | 'revision'>,
-      selectedActivationVersion: activationVersion,
+      plan, renderer, componentRegistry, dataAdapter: data, selectedActivationVersion: activationVersion,
     });
     return compiledRelease;
   };
+
+  // The caller is the private local installer that tracks the active slot.
+  // Inspection never calls release() or ensureActivation(): no lifecycle writes.
+  async function installDescriptionProbe(
+    readDeployment: LocalInstallationAuthorities['readDeployment'],
+    scope: string,
+  ) {
+    const { createInstallationDescriptionCapture } = await import('@victframework/application');
+    const { readDescriptionDefault, readDescriptionActivation } = await import('@victframework/runtime');
+    return createInstallationDescriptionCapture({
+      graphIds: [activeGraphId],
+      readDeployment,
+      async readBinding() {
+        if (!compiledRelease || !selectedActivationVersion) return undefined;
+        return { plan, release:compiledRelease, context:{
+          renderer, componentRegistry:componentRegistry.identity(), dataAdapter:data,
+          selectedActivationVersion,
+        }};
+      },
+      async readSelection(graph, candidateScope) {
+        if(candidateScope!==scope) throw Error('INVALID_EVIDENCE');
+        return readDescriptionDefault(stores.catalog,graph);
+      },
+      async readActivationIdentity(version, candidateScope) {
+        if(candidateScope!==scope) throw Error('INVALID_EVIDENCE');
+        const structure = await readDescriptionActivation(stores.catalog,version);
+        return structure && {graphId:structure.graphId,activationVersion:structure.activationVersion,structure};
+      },
+    });
+  }
+
+  /** Private installer composition. The host which binds the release also serves the plan. */
+  async function prepareMount(deploymentRef: string) {
+    const compiled = await release();
+    const { readDescriptionDefault, readDescriptionActivation } = await import('@victframework/runtime');
+    return {
+      deploymentRef,
+      host: plan,
+      plan,
+      releaseManifest: compiled.manifest,
+      bindings: {
+        renderer,
+        componentRegistry: componentRegistry.identity(),
+        dataAdapter: data,
+        selectedActivationVersion: selectedActivationVersion!,
+      },
+      runtime: {
+        readSelection: (graphId: string) => readDescriptionDefault(stores.catalog, graphId),
+        async readActivationIdentity(version: string) {
+          const structure = await readDescriptionActivation(stores.catalog, version);
+          return structure && { graphId: structure.graphId, activationVersion: structure.activationVersion, structure };
+        },
+      },
+    };
+  }
 
   const listNotes = async () => {
     const result = await data.query(
@@ -178,20 +257,51 @@ export function createProofServer() {
     if (!result.ok) {
       return [];
     }
-    return result.rows ?? [];
+    return (result.rows ?? []).filter((row): row is Record<string, unknown> =>
+      typeof row === 'object' && row !== null && !Array.isArray(row),
+    );
   };
+
+  const runCount = async (): Promise<number> => (await runtime.listRuns()).length;
+
+  /** Same immutable mount supplies the serving page, action dispatch and capture. */
+  async function prepareExecutionMount(deploymentRef: string): Promise<LocalMountedApplication<ProofExecutionHost>> {
+    const mount = await prepareMount(deploymentRef);
+    return Object.freeze({
+      ...mount,
+      host: Object.freeze({
+        plan, dispatch, listNotes, dataAdapter: data, runCount,
+        releaseVersion: (await release()).releaseVersion,
+        activationVersion: mount.bindings.selectedActivationVersion,
+      }),
+    });
+  }
 
   return {
     runtime,
     dispatch,
     listNotes,
     release,
-    dataAdapter: data as Pick<ApplicationDataAdapter, 'id' | 'revision'>,
-    runCount: async (): Promise<number> => (await runtime.listRuns()).length,
+    installDescriptionProbe,
+    prepareMount,
+    prepareExecutionMount,
+    plan,
+    dataAdapter: data,
+    runCount,
   };
 }
 
 export type ProofServer = ReturnType<typeof createProofServer>;
+
+/** Build only; the trusted composition owns publication and serving selection. */
+export async function prepareProofBindingMount(
+  bindingRevision: unknown,
+  deploymentRef: string,
+  options: ProofServerOptions = {},
+): Promise<LocalMountedApplication<ProofExecutionHost>> {
+  const declaration = proofDefinitionWithSummarizeBinding(bindingRevision);
+  return createProofServer(compileProofPlan(declaration), options).prepareExecutionMount(deploymentRef);
+}
 
 /** Process-wide proof server (one local runtime owner, one data adapter). */
 let singleton: ProofServer | undefined;

@@ -5,8 +5,8 @@ import type {
   FrozenApplicationRelease,
 } from '@victframework/application';
 import { compileApplicationRelease } from '@victframework/application';
-import { APPLICATION_RELEASE_SCHEMA } from '@victframework/sdk';
-import type { ApplicationRelease } from '@victframework/sdk';
+import { APPLICATION_RELEASE_SCHEMA, defineCapability } from '@victframework/sdk';
+import type { ApplicationRelease, CapabilityDefinition } from '@victframework/sdk';
 
 /**
  * Release compilation for the Stage 04 proof deployment.
@@ -79,4 +79,42 @@ export function compileProofRelease(bindings: ProofReleaseBindings): FrozenAppli
     );
   }
   return result.release;
+}
+
+/** Fixed local deployment inventory; the readable binding can only select an existing implementation. */
+export const PROOF_SUMMARIZE_CAPABILITY = 'proof.summarize';
+type SummaryInput = { id: string; title: string };
+type SummaryOutput = { summary: string };
+
+export function createProofSummarizeCatalog(
+  input: NonNullable<CapabilityDefinition<SummaryInput, SummaryOutput>['input']>,
+  output: NonNullable<CapabilityDefinition<SummaryInput, SummaryOutput>['output']>,
+) {
+  const revisions = Object.freeze({
+    '1': defineCapability({
+      id: PROOF_SUMMARIZE_CAPABILITY,
+      revision: '1',
+      effect: 'pure',
+      input,
+      output,
+      invoke: (value: SummaryInput) => ({
+        summary: `${value.title} (${value.title.length} chars)`,
+      }),
+    }),
+    '2': defineCapability({
+      id: PROOF_SUMMARIZE_CAPABILITY,
+      revision: '2',
+      effect: 'pure',
+      input,
+      output,
+      invoke: (value: SummaryInput) => ({ summary: value.title.toUpperCase() }),
+    }),
+  });
+  return Object.freeze({
+    get(revision: unknown) {
+      return typeof revision === 'string' && Object.hasOwn(revisions, revision)
+        ? revisions[revision as keyof typeof revisions]
+        : undefined;
+    },
+  });
 }

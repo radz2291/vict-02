@@ -4,6 +4,8 @@ An agent-native application operating layer. Important application behaviour is
 represented as an explicit, inspectable graph that can eventually be versioned
 and safely changed by humans and agents together.
 
+**Starting a project with CF02?** See the [development guide](docs/CF02-DEVELOPMENT.md) for an exact, local install and the Review Desk example.
+
 This repository is the greenfield kernel with durable identity, stores, and
 (Stage 03) durable orchestration:
 

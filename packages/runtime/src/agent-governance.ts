@@ -1,3 +1,4 @@
+import { captureRuntimeStoreSnapshot, restoreRuntimeStoreSnapshot, type RuntimeStoreSnapshot } from './store-snapshot.js';
 import type { AgentActivationRecord, AgentCredentialPort } from './agent-types.js';
 import { validateAgentActivationRecord } from './agent-types.js';
 import { VictRuntimeError } from './errors.js';
@@ -312,6 +313,14 @@ export function assertDeletionIntentRecord(record: AgentDeletionIntentRecord): v
 export class InMemoryAgentGovernanceStore implements AgentGovernanceStore {
   readonly #activations = new Map<string, AgentActivationRecord>();
   readonly #intents = new Map<string, AgentDeletionIntentRecord>();
+
+  constructor(snapshot?: RuntimeStoreSnapshot) {
+    restoreRuntimeStoreSnapshot(snapshot, 'agent-governance@1', { activations: this.#activations, intents: this.#intents });
+  }
+
+  exportSnapshot(): RuntimeStoreSnapshot {
+    return captureRuntimeStoreSnapshot('agent-governance@1', { activations: this.#activations, intents: this.#intents });
+  }
 
   async saveAgentActivation(record: AgentActivationRecord): Promise<void> {
     const validation = validateAgentActivationRecord(record);
