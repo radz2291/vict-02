@@ -64,3 +64,29 @@ export type {
   DataSearch,
   DataSort,
 } from './data.js';
+export { projectApplicationDescription } from './description.js';
+export { createInstallationDescriptionCapture } from './installation-description.js';
+export type {
+  CaptureDescriptionResult,
+  DeploymentObservation,
+  LocalInstallationAuthorities,
+  RuntimeSelectionEvidence,
+} from './installation-description.js';
+export {
+  parseApplicationDescription,
+  readDescriptionJourney,
+  compareApplicationDescriptions,
+} from './description-reader.js';
+export { readDescriptionBriefing, readDescriptionTrace, type DescriptionTraceDirection, type DescriptionTraceOptions } from './description-instruments.js';
+export { createLocalDescriptionSlot } from './local-description-slot.js';
+export type { LocalMountedApplication } from './local-description-slot.js';
+export { createMeasuredClosureLoader } from './measured-host-description.js';
+export type {
+  MeasuredClosureFile,
+  SealedClosure,
+  ActualMountedHost,
+  MeasuredHostHandle,
+} from './measured-host-description.js';
+export { createMeasuredHostSlot } from './measured-host-slot.js';
+export { APPLICATION_PLAYBOOK_REQUEST, APPLICATION_PLAYBOOK_CATALOG, compileApplicationPlaybook } from './playbooks.js';
+export type { PlaybookResult } from './playbooks.js';

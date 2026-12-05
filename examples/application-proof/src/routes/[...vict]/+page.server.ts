@@ -10,8 +10,9 @@ import type { PageServerLoad } from './$types';
 // Unknown application routes NEVER silently render the first declared
 // route (LOW-04-J remediation): a path that does not match a declared
 // route exactly produces a proper structured not-found outcome (HTTP 404).
-export const load: PageServerLoad = async ({ url }) => {
-  const plan = compileProofPlan();
+export const load: PageServerLoad = async ({ url, locals }) => {
+  const mounted = locals?.cf02MountedApplication;
+  const plan = mounted?.plan ?? locals?.cf02MountedPlan ?? compileProofPlan();
   const path = url.pathname === '' ? '/' : url.pathname;
   const matches = plan.routes.some((route) => route.route.path === path);
   if (!matches) {
@@ -20,9 +21,8 @@ export const load: PageServerLoad = async ({ url }) => {
       `No application route is declared for this path (path length: ${path.length}). HTTP 404 not-found.`,
     );
   }
-  const server = getProofServer();
   return {
     plan: plan.toJSON(),
-    rows: (await server.listNotes()) as Record<string, unknown>[],
+    rows: await (mounted ?? getProofServer()).listNotes(),
   };
 };

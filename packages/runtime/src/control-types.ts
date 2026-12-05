@@ -470,6 +470,8 @@ export interface ChangeSetBase {
   readonly subjectId: string;
   /** The expected currently-selected version at proposal and commit time. */
   readonly expectedVersion: string;
+  /** Opt-in release guard: the exact selected occurrence, or explicit absence. */
+  readonly expectedSelectionRevision?: number | 'none';
 }
 
 /** One control-plane approval decision (bound to the exact content hash). */
@@ -612,7 +614,12 @@ const CHANGESET_OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = 
 /**
  * The exact declared members of the ChangeSet base (closed structure).
  */
-const CHANGESET_BASE_FIELDS: readonly string[] = ['kind', 'subjectId', 'expectedVersion'];
+const CHANGESET_BASE_FIELDS: readonly string[] = [
+  'kind',
+  'subjectId',
+  'expectedVersion',
+  'expectedSelectionRevision',
+];
 
 /**
  * Capture a CLOSED plain-data record without ever invoking caller code or
@@ -637,6 +644,7 @@ export function captureClosedControlRecord(
   raw: unknown,
   field: string,
   allowed: readonly string[] | undefined,
+  optional: readonly string[] = [],
 ): Record<string, unknown> {
   // Every inspection primitive — including `Array.isArray`, which THROWS on
   // a revoked Proxy — is guarded: no raw exception ever crosses the boundary.
@@ -716,7 +724,7 @@ export function captureClosedControlRecord(
     capture[key] = descriptor.value;
   }
   for (const required of allowed ?? []) {
-    if (!(required in capture)) {
+    if (!optional.includes(required) && !(required in capture)) {
       throw new VictControlError(
         'VICT_CONTROL_STRUCTURE_INVALID',
         `The ${field} is missing a required member of the closed structure.`,
@@ -1079,6 +1087,7 @@ export function validateChangeSetContent(untrustedInput: unknown): {
     input.base,
     'ChangeSet base',
     CHANGESET_BASE_FIELDS as readonly string[],
+    ['expectedSelectionRevision'],
   );
   if (baseCapture.kind !== 'activation' && baseCapture.kind !== 'release') {
     throw new VictControlError('VICT_CONTROL_FIELD_INVALID', 'the ChangeSet base is malformed.');
@@ -1091,10 +1100,27 @@ export function validateChangeSetContent(untrustedInput: unknown): {
   }
   assertControlId(baseCapture.subjectId, 'base.subjectId');
   assertControlId(baseCapture.expectedVersion, 'base.expectedVersion');
+  const expectedSelectionRevision = baseCapture.expectedSelectionRevision;
+  const guarded = Object.hasOwn(baseCapture, 'expectedSelectionRevision');
+  if (
+    guarded &&
+    (baseCapture.kind !== 'release' ||
+      (expectedSelectionRevision !== 'none' &&
+        (typeof expectedSelectionRevision !== 'number' ||
+          !Number.isSafeInteger(expectedSelectionRevision) ||
+          expectedSelectionRevision < 1)) ||
+      (expectedSelectionRevision === 'none') !==
+        (baseCapture.expectedVersion === CHANGESET_BASE_NONE))
+  )
+    throw new VictControlError(
+      'VICT_CONTROL_FIELD_INVALID',
+      'The release selection occurrence is invalid.',
+    );
   const base: ChangeSetBase = {
     kind: baseCapture.kind,
     subjectId: baseCapture.subjectId,
     expectedVersion: baseCapture.expectedVersion,
+    ...(guarded ? { expectedSelectionRevision: expectedSelectionRevision as number | 'none' } : {}),
   };
   // ---- 3. The operation list is CAPTURED as a closed dense array through
   // guarded descriptors (never caller `.map()`/iterators); sparse arrays,
@@ -1108,6 +1134,19 @@ export function validateChangeSetContent(untrustedInput: unknown): {
   const operations: ChangeSetOperation[] = [];
   for (const operation of operationsCapture) {
     operations.push(validateChangeSetOperation(operation));
+  }
+  if (guarded) {
+    const only = operations[0];
+    if (
+      operations.length !== 1 ||
+      only === undefined ||
+      (only.kind !== 'select-release' && only.kind !== 'rollback-release') ||
+      only.applicationId !== base.subjectId
+    )
+      throw new VictControlError(
+        'VICT_CONTROL_OPERATION_INVALID',
+        'A guarded proposal selects one already-published release on its own application.',
+      );
   }
   if (typeof input.rationale !== 'string') {
     throw new VictControlError('VICT_CONTROL_FIELD_INVALID', 'the rationale is malformed.');
@@ -1158,6 +1197,8 @@ export function validateChangeSetContent(untrustedInput: unknown): {
 
 /** The durable ChangeSet store port. */
 export interface ControlPlaneStore {
+  /** Explicit support for atomic version and occurrence fencing on release selection. */
+  readonly releaseOccurrenceGuard?: true;
   saveChangeSet(record: ChangeSetRecord): Promise<void>;
   getChangeSet(changesetId: string): Promise<ChangeSetRecord | undefined>;
   listChangeSets(): Promise<readonly ChangeSetRecord[]>;
@@ -1234,6 +1275,7 @@ export interface ControlPlaneStore {
     reason: 'select' | 'rollback';
     readonly operationId?: string;
     readonly expectedBaseVersion?: string;
+    readonly expectedSelectionRevision?: number | 'none';
   }): Promise<{ selectionRevision: number }>;
   getSelectedRelease(applicationId: string): Promise<ApplicationReleaseRecord | undefined>;
   listReleaseSelections(applicationId: string): Promise<readonly ReleaseSelectionRecord[]>;

@@ -2,9 +2,11 @@
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "paths": {
       "@victframework/contracts": ["./packages/contracts/src/index.ts"],
       "@victframework/contracts/*": ["./packages/contracts/src/*"],
+      "@victframework/contracts/sha256": ["./packages/contracts/src/sha256.ts"],
       "@victframework/contracts/zod": ["./packages/contracts/src/zod/index.ts"],
       "@victframework/kernel": ["./packages/kernel/src/index.ts"],
       "@victframework/kernel/*": ["./packages/kernel/src/*"],
@@ -13,6 +15,9 @@
       "@victframework/runtime/*": ["./packages/runtime/src/*"],
       "@victframework/runtime/testing": ["./packages/runtime/src/testing.ts"],
       "@victframework/store-sqlite": ["./packages/store-sqlite/src/index.ts"],
+      "@victframework/store-postgres": ["./packages/store-postgres/src/index.ts"],
+      "@victframework/hosted/vercel": ["./packages/hosted/src/vercel.ts"],
+      "@victframework/hosted": ["./packages/hosted/src/index.ts"],
       "@victframework/control": ["./packages/control/src/index.ts"],
       "@victframework/server": ["./packages/server/src/index.ts"],
       "@victframework/cli": ["./packages/cli/src/index.ts"],

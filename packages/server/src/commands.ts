@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type {
   ActivationCatalog,
   AgentControlStores,
@@ -19,7 +19,6 @@ import {
   VictControlError,
   VictStoreError,
   VICT_IDEMPOTENCY_FENCE_CONFLICT,
-  commandIdempotencyFenceToken,
   type CommandIdempotencyReceipt,
 } from '@victframework/runtime';
 import type { ServerActorContext } from './auth.js';
@@ -683,6 +682,11 @@ function boundedString(value: unknown, field: string, max: number): string {
   return value;
 }
 
+/** A new acquisition gets a new fence even when the same service retries. */
+function freshCommandClaimFence(): string {
+  return 'vict-fence-' + randomBytes(32).toString('hex');
+}
+
 /** Canonical digest over the EXACT canonical request payload. */
 function requestDigest(canonicalPayload: Record<string, unknown>): string {
   return createHash('sha256')
@@ -1117,13 +1121,7 @@ export class VictCommandService {
       if (reused !== undefined && reused.command !== command) {
         return { ok: false, code: 'VICT_COMMAND_IDEMPOTENCY_CONFLICT' };
       }
-      const claimFenceToken = commandIdempotencyFenceToken({
-        actorId: actor.actorId,
-        command,
-        idempotencyKey,
-        owner: this.#owner,
-        attempts: 1,
-      });
+      const claimFenceToken = freshCommandClaimFence();
       const claim = await store.claimReceipt({
         idempotencyKey,
         actorId: actor.actorId,
@@ -1322,13 +1320,7 @@ export class VictCommandService {
     // ---- Phase 3: durable claims, fenced on both stores ------------------
     let idempotencyFence: string;
     if (existing === undefined) {
-      const claimFenceToken = commandIdempotencyFenceToken({
-        actorId: actor.actorId,
-        command,
-        idempotencyKey,
-        owner: this.#owner,
-        attempts: 1,
-      });
+      const claimFenceToken = freshCommandClaimFence();
       const claim = await store.claimReceipt({
         idempotencyKey,
         actorId: actor.actorId,
@@ -1773,13 +1765,7 @@ export class VictCommandService {
       if (reused !== undefined && reused.command !== prepareCommand) {
         return { ok: false, code: 'VICT_COMMAND_IDEMPOTENCY_CONFLICT' };
       }
-      const claimFenceToken = commandIdempotencyFenceToken({
-        actorId: actor.actorId,
-        command: prepareCommand,
-        idempotencyKey: request.idempotencyKey,
-        owner: this.#owner,
-        attempts: 1,
-      });
+      const claimFenceToken = freshCommandClaimFence();
       const claim = await prepareStore.claimReceipt({
         idempotencyKey: request.idempotencyKey,
         actorId: actor.actorId,
@@ -3053,6 +3039,7 @@ function validateBase(base: unknown): {
   kind: 'activation' | 'release';
   subjectId: string;
   expectedVersion: string;
+  expectedSelectionRevision?: number | 'none';
 } {
   if (typeof base !== 'object' || base === null) {
     throw new VictControlError('VICT_COMMAND_FIELD_INVALID', 'base must be an object.');
@@ -3068,7 +3055,21 @@ function validateBase(base: unknown): {
     kind: candidate.kind,
     subjectId: boundedId(candidate.subjectId, 'base.subjectId'),
     expectedVersion: boundedId(candidate.expectedVersion, 'base.expectedVersion'),
+    ...(Object.hasOwn(candidate, 'expectedSelectionRevision')
+      ? {
+          expectedSelectionRevision: validateReleaseOccurrence(candidate.expectedSelectionRevision),
+        }
+      : {}),
   };
+}
+
+function validateReleaseOccurrence(value: unknown): number | 'none' {
+  if (value === 'none' || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 1))
+    return value;
+  throw new VictControlError(
+    'VICT_COMMAND_FIELD_INVALID',
+    'The release selection occurrence is invalid.',
+  );
 }
 
 function requireArray(value: unknown, field: string, min: number, max: number): readonly unknown[] {
@@ -3128,7 +3129,12 @@ export interface ControlPlanePort {
     actor: ServerActorContext,
     input: {
       changesetId: string;
-      base: { kind: 'activation' | 'release'; subjectId: string; expectedVersion: string };
+      base: {
+        kind: 'activation' | 'release';
+        subjectId: string;
+        expectedVersion: string;
+        expectedSelectionRevision?: number | 'none';
+      };
       operations: readonly unknown[];
       rationale: string;
       riskClass: 'low' | 'medium' | 'high';

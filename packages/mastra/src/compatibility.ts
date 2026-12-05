@@ -67,6 +67,61 @@ export const MASTRA_ADAPTER_COMPATIBILITY: Readonly<{
   runtimePackages: Object.freeze({ ...MASTRA_PINNED_VERSIONS }),
 });
 
+/** Additive hosted profile. Existing local activation identities stay unchanged. */
+export const MASTRA_POSTGRES_PINNED_VERSIONS = Object.freeze({
+  ...MASTRA_PINNED_VERSIONS,
+  '@mastra/pg': '1.22.3',
+  pg: '8.22.0',
+} as const);
+
+export const MASTRA_POSTGRES_ADAPTER_COMPATIBILITY = Object.freeze({
+  id: MASTRA_ADAPTER_ID,
+  revision: '7-postgres' as const,
+  runtimePackages: MASTRA_POSTGRES_PINNED_VERSIONS,
+});
+
+/** Managed context changes model input and is selected only by an explicit new activation. */
+export const MASTRA_MANAGED_MEMORY_ADAPTER_COMPATIBILITY = Object.freeze({
+  id: MASTRA_ADAPTER_ID,
+  revision: '8-managed-memory' as const,
+  runtimePackages: MASTRA_POSTGRES_PINNED_VERSIONS,
+});
+
+export const MASTRA_SOURCE_RECALL_ADAPTER_COMPATIBILITY = Object.freeze({
+  id: MASTRA_ADAPTER_ID,
+  revision: '9-managed-native-recall' as const,
+  runtimePackages: MASTRA_POSTGRES_PINNED_VERSIONS,
+});
+
+/** Installed-version qualification is independent of a live database proof. */
+export async function verifyMastraPostgresCompatibility(): Promise<{
+  readonly ok: boolean;
+  readonly marker: typeof MASTRA_POSTGRES_ADAPTER_COMPATIBILITY;
+  readonly checks: readonly MastraCompatibilityCheck[];
+}> {
+  const local = await verifyMastraAdapterCompatibility();
+  const checks: MastraCompatibilityCheck[] = [...local.checks];
+  for (const name of ['@mastra/pg', 'pg'] as const) {
+    const installed = await installedVersion(name);
+    checks.push({
+      check: `pinned-version ${name}`,
+      ok: installed === MASTRA_POSTGRES_PINNED_VERSIONS[name],
+      detail: `installed ${installed ?? 'unavailable'}, pinned ${MASTRA_POSTGRES_PINNED_VERSIONS[name]}`,
+    });
+  }
+  const pg = await import('@mastra/pg');
+  checks.push({
+    check: 'PostgreSQL domain primitives',
+    ok: typeof pg.MemoryPG === 'function' && typeof pg.ObservabilityPG === 'function',
+    detail: 'MemoryPG and ObservabilityPG public domains',
+  });
+  return {
+    ok: checks.every((check) => check.ok),
+    marker: MASTRA_POSTGRES_ADAPTER_COMPATIBILITY,
+    checks,
+  };
+}
+
 /** The license boundary of every pinned Mastra package (adoption evidence, §2.1). */
 export const MASTRA_LICENSE_BOUNDARIES: Readonly<
   Record<MastraPinnedPackageName, { readonly license: 'Apache-2.0'; readonly registry: string }>
@@ -232,3 +287,9 @@ export async function verifyMastraAdapterCompatibility(): Promise<MastraCompatib
     checks,
   };
 }
+
+export const MASTRA_RECOVERABLE_MEMORY_ADAPTER_COMPATIBILITY = Object.freeze({
+  id: MASTRA_ADAPTER_ID,
+  revision: '11-recoverable-native-memory' as const,
+  runtimePackages: MASTRA_POSTGRES_PINNED_VERSIONS,
+});

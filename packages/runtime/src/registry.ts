@@ -55,6 +55,7 @@ const CAPABILITY_DEFINITION_FIELDS: ReadonlySet<string> = new Set([
   'input',
   'output',
   'invoke',
+  'description',
   'idempotency',
   'permissions',
   'configuration',
@@ -153,6 +154,15 @@ export class CapabilityRegistry {
           { capabilityId: definition.id, field: key },
         );
       }
+    }
+    if (
+      definition.description !== undefined &&
+      (typeof definition.description !== 'string' || definition.description.length === 0)
+    ) {
+      throw new VictRuntimeError(
+        'VICT_RUNTIME_INVALID_CAPABILITY',
+        'Capability description must be a nonempty string when declared.',
+      );
     }
     if (!isValidRevision(definition.revision)) {
       throw new VictRuntimeError(

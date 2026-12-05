@@ -25,6 +25,12 @@ export {
   MASTRA_LICENSE_BOUNDARIES,
   mastraCompatibilityFingerprint,
   verifyMastraAdapterCompatibility,
+  MASTRA_POSTGRES_ADAPTER_COMPATIBILITY,
+  MASTRA_MANAGED_MEMORY_ADAPTER_COMPATIBILITY,
+  MASTRA_SOURCE_RECALL_ADAPTER_COMPATIBILITY,
+  MASTRA_RECOVERABLE_MEMORY_ADAPTER_COMPATIBILITY,
+  MASTRA_POSTGRES_PINNED_VERSIONS,
+  verifyMastraPostgresCompatibility,
 } from './compatibility.js';
 export type {
   MastraCompatibilityCheck,
@@ -148,6 +154,25 @@ export {
 } from './storage.js';
 export type { DedicatedMastraStore, DedicatedMastraStoreOptions } from './storage.js';
 
+// ---- Bounded hosted PostgreSQL profile (additive; local profile unchanged) --
+export {
+  createPostgresMastraStore,
+  HostedPostgresMastraStore,
+  HostedMastraThreadCoordinator,
+  VictMastraPostgresError,
+} from './postgres-storage.js';
+export type {
+  PostgresMastraStoreOptions,
+  DedicatedPostgresMastraStore,
+} from './postgres-storage.js';
+export type {
+  VictMastraStore,
+  MastraThreadCoordination,
+  MastraThreadTurnHandle,
+} from './storage-types.js';
+export { MastraSanitizedLogger } from './safe-logger.js';
+export type { MastraSafeLogRecord, MastraSafeLogSink } from './safe-logger.js';
+
 // ---- Memory lifecycle (MSTR-011) ---------------------------------------------
 export {
   createGovernedMemoryDeletionPort,
@@ -164,5 +189,29 @@ export {
 } from './memory.js';
 export type { MastraMemoryLifecycleOptions, MastraMemoryPruneResult } from './memory.js';
 
-export type {InputValidationFeedbackPolicy,InputValidationFeedbackResolver,SafeInputValidationIssue,InputValidationRule} from './input-validation-feedback.js';
-export {inputValidationFeedback as formatInputValidationFeedback} from './input-validation-feedback.js';
+export {
+  MastraMemoryService,
+  VictNativeMemoryError,
+  MASTRA_NATIVE_MEMORY_REVISION,
+} from './native-memory.js';
+export type {
+  MastraNativeMemoryConfig,
+  MemoryWriteRequest,
+  MemoryContextTurnRequest,
+  MemoryInspection,
+  MemoryObservationView,
+  MemoryMutationResult,
+  MemoryPurgeResult,
+} from './native-memory.js';
+
+export type {
+  InputValidationFeedbackPolicy,
+  InputValidationFeedbackResolver,
+  SafeInputValidationIssue,
+  InputValidationRule,
+} from './input-validation-feedback.js';
+export { inputValidationFeedback as formatInputValidationFeedback } from './input-validation-feedback.js';
+
+export type { NativeRecallAccessPolicy } from './native-recall.js';
+
+export type { NativeMemoryAuthority, NativeMemorySourceAuthority } from './postgres-storage.js';

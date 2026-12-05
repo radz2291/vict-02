@@ -560,6 +560,7 @@ export function createSqliteAgentControlStores(
     reason: 'select' | 'rollback';
     readonly operationId?: string;
     readonly expectedBaseVersion?: string;
+    readonly expectedSelectionRevision?: number | 'none';
   }): { selectionRevision: number } {
     const release = db
       .prepare('SELECT application_id FROM vict_release WHERE release_version = ?;')
@@ -593,16 +594,29 @@ export function createSqliteAgentControlStores(
     // SUBJECT-LEVEL base guard, evaluated in the SAME transaction as the
     // append: two ChangeSets racing on one base produce exactly one winner;
     // the loser receives the stable stale-base conflict with NO effects.
-    if (command.expectedBaseVersion !== undefined) {
+    if (
+      command.expectedBaseVersion !== undefined ||
+      command.expectedSelectionRevision !== undefined
+    ) {
       const current = db
         .prepare(
-          'SELECT release_version FROM vict_release_selection WHERE application_id = ? ORDER BY selection_revision DESC LIMIT 1;',
+          'SELECT release_version, selection_revision FROM vict_release_selection WHERE application_id = ? ORDER BY selection_revision DESC LIMIT 1;',
         )
-        .get(command.applicationId) as { release_version: string } | undefined;
+        .get(command.applicationId) as
+        { release_version: string; selection_revision: number } | undefined;
+      if (
+        command.expectedSelectionRevision !== undefined &&
+        (current?.selection_revision ?? 'none') !== command.expectedSelectionRevision
+      ) {
+        throw new VictControlError(
+          'VICT_CONTROL_BASE_STALE',
+          'The release selection occurrence changed.',
+        );
+      }
       const selectedVersion = current?.release_version;
       const expected =
         command.expectedBaseVersion === 'none' ? undefined : command.expectedBaseVersion;
-      if (selectedVersion !== expected) {
+      if (command.expectedBaseVersion !== undefined && selectedVersion !== expected) {
         throw new VictControlError(
           'VICT_CONTROL_BASE_STALE',
           'The subject base changed before the selection was applied; exactly one concurrent ChangeSet may win the base.',
@@ -630,6 +644,7 @@ export function createSqliteAgentControlStores(
   }
 
   const control: ControlPlaneStore = {
+    releaseOccurrenceGuard: true,
     async saveChangeSet(record: ChangeSetRecord): Promise<void> {
       safeRun('control.saveChangeSet', () =>
         inTransaction(db, () => {
@@ -1156,6 +1171,7 @@ export function createSqliteAgentControlStores(
       reason: 'select' | 'rollback';
       readonly operationId?: string;
       readonly expectedBaseVersion?: string;
+      readonly expectedSelectionRevision?: number | 'none';
     }): Promise<{ selectionRevision: number }> {
       return safeRun('control.selectRelease', () =>
         inTransaction(db, () => selectReleaseInTransaction(command)),

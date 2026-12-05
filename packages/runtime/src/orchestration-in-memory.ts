@@ -1,3 +1,4 @@
+import { captureRuntimeStoreSnapshot, restoreRuntimeStoreSnapshot, type RuntimeStoreSnapshot } from './store-snapshot.js';
 import {
   canonicalJoinOutput,
   canTransitionAttempt,
@@ -52,6 +53,7 @@ import { assertEventMatchesRun } from './store-validation.js';
  * the driver-facing snapshot's private `branchOutputs` field).
  */
 export interface OrchestrationInMemoryOptions {
+  readonly snapshot?: RuntimeStoreSnapshot;
   readonly faults?: OrchestrationFaultHooks;
 }
 
@@ -112,9 +114,10 @@ function nextEventSeq(stored: { events: readonly KernelEvent[] }): number {
 
 export function createInMemoryOrchestrationStore(
   options: OrchestrationInMemoryOptions = {},
-): OrchestrationStore {
+): OrchestrationStore & { exportSnapshot(): RuntimeStoreSnapshot } {
   const faults = options.faults;
   const runs = new Map<string, InternalRun>();
+  restoreRuntimeStoreSnapshot(options.snapshot, 'orchestration@1', { runs });
 
   const requireRun = (runId: string, operation: string): InternalRun => {
     const found = runs.get(runId);
@@ -1523,7 +1526,7 @@ export function createInMemoryOrchestrationStore(
     },
   };
 
-  return store;
+  return Object.assign(store, { exportSnapshot: () => captureRuntimeStoreSnapshot('orchestration@1', { runs }) });
 }
 
 function outcomeState(outcome: CompleteAttemptCommand['outcome']): DurableAttemptState['state'] {

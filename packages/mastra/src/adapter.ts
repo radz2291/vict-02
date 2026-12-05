@@ -1,10 +1,22 @@
+/*! Quellight modified this adapter for VHOST-025 to verify current durable message IDs and final assistant text and preserve output-free saves. See NOTICE and LICENSE. */
+import { nativeRecallToolBinding } from './native-recall.js';
 import { Agent } from '@mastra/core/agent';
+import type { MastraDBMessage } from '@mastra/core/agent/message-list';
+import { removeWorkingMemoryTags } from '@mastra/core/memory';
 import { Mastra } from '@mastra/core';
 import { Memory } from '@mastra/memory';
 import type { Observability } from '@mastra/observability';
 import { Observability as ObservabilityClass, MastraStorageExporter } from '@mastra/observability';
-import type { LibSQLStore } from '@mastra/libsql';
+import type {
+  VictMastraStore,
+  MastraThreadCoordination,
+  MastraThreadTurnHandle,
+} from './storage-types.js';
+import { MastraMemoryService } from './native-memory.js';
+import { HostedPostgresMastraStore } from './postgres-storage.js';
+import { MastraSanitizedLogger } from './safe-logger.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { setTimeout as delay } from 'node:timers/promises';
 import { awaitAgentDelivery } from '@victframework/runtime';
 import type {
   AgentProfileActivation,
@@ -14,7 +26,14 @@ import type {
   ProductAgentPort,
 } from '@victframework/runtime';
 import type { AgentStreamEvent, AgentStreamUsage } from '@victframework/contracts';
-import { MASTRA_ADAPTER_COMPATIBILITY, type MastraPinnedPackageName } from './compatibility.js';
+import {
+  MASTRA_ADAPTER_COMPATIBILITY,
+  MASTRA_POSTGRES_ADAPTER_COMPATIBILITY,
+  MASTRA_MANAGED_MEMORY_ADAPTER_COMPATIBILITY,
+  MASTRA_SOURCE_RECALL_ADAPTER_COMPATIBILITY,
+  MASTRA_RECOVERABLE_MEMORY_ADAPTER_COMPATIBILITY,
+  type MastraPinnedPackageName,
+} from './compatibility.js';
 import {
   bridgeHelperToolToMastra,
   sanitizeToolName,
@@ -27,7 +46,7 @@ import {
 } from './tool-bridge.js';
 import { isCapabilityToolFailureCode } from './tool-bridge.js';
 import { inspectControlField } from './control-envelope.js';
-import { VictMastraCompositionError, type MastraThreadCoordinator } from './memory.js';
+import { VictMastraCompositionError } from './memory.js';
 
 /**
  * The Mastra-backed `ProductAgentPort` implementation (Stage 06A).
@@ -107,7 +126,7 @@ export interface MastraTracingPolicy {
 /** Configuration for one adapter instance. */
 export interface MastraProductAgentConfig {
   /** The dedicated file-backed Mastra store (physically separate from VICT stores). */
-  readonly store: LibSQLStore;
+  readonly store: VictMastraStore;
   /**
    * Resolves the pinned model-profile declaration to a model
    * configuration. Stage 06A compositions supply the deterministic offline
@@ -123,6 +142,8 @@ export interface MastraProductAgentConfig {
     readonly provider: string;
     readonly providerCredentialVar?: string;
   }) => unknown;
+  /** Sanitized operational logger; raw upstream text/objects never leave this boundary. */
+  readonly logger?: MastraSanitizedLogger;
   /** Payload-safe tracing policy (defaults hide both directions). */
   readonly tracing?: MastraTracingPolicy;
   /** Injected clock (epoch ms). */
@@ -138,7 +159,9 @@ export interface MastraProductAgentConfig {
    * (`createGovernedMemoryDeletionPort`) hands the SAME coordinator
    * instance to both sides automatically.
    */
-  readonly threadCoordinator: MastraThreadCoordinator;
+  readonly threadCoordinator: MastraThreadCoordination;
+  /** Exact policy service for the opt-in managed-context compatibility profile. */
+  readonly managedMemory?: MastraMemoryService;
   /**
    * Stage 06B: the governed capability tools built by the VICT tool bridge
    * from THIS activation's frozen authority envelope. The adapter verifies
@@ -337,24 +360,38 @@ function composeObservability(policy: Readonly<Required<MastraTracingPolicy>>): 
  * package version). Any mismatch refuses construction — an activation
  * resolved under a different adapter/runtime combination never executes.
  */
-function assertAdapterCompatibility(activation: AgentProfileActivation): void {
+function assertAdapterCompatibility(
+  activation: AgentProfileActivation,
+  hosted: boolean,
+  recall: boolean,
+  recoverable: boolean,
+): void {
+  const marker = recoverable
+    ? MASTRA_RECOVERABLE_MEMORY_ADAPTER_COMPATIBILITY
+    : recall
+      ? MASTRA_SOURCE_RECALL_ADAPTER_COMPATIBILITY
+      : activation.memoryPolicy.artifact.config.managedContext
+        ? MASTRA_MANAGED_MEMORY_ADAPTER_COMPATIBILITY
+        : hosted
+          ? MASTRA_POSTGRES_ADAPTER_COMPATIBILITY
+          : MASTRA_ADAPTER_COMPATIBILITY;
   const declared = activation.profile.profile.adapter;
-  if (declared.id !== MASTRA_ADAPTER_COMPATIBILITY.id) {
+  if (declared.id !== marker.id) {
     throw new VictMastraAdapterError(
       'VICT_MASTRA_ADAPTER_COMPATIBILITY_MISMATCH',
-      `The activation declares adapter id '${declared.id}' but this adapter is '${MASTRA_ADAPTER_COMPATIBILITY.id}'; refusing to execute.`,
+      `The activation declares adapter id '${declared.id}' but this adapter is '${marker.id}'; refusing to execute.`,
     );
   }
-  if (declared.revision !== MASTRA_ADAPTER_COMPATIBILITY.revision) {
+  if (declared.revision !== marker.revision) {
     throw new VictMastraAdapterError(
       'VICT_MASTRA_ADAPTER_COMPATIBILITY_MISMATCH',
-      `The activation declares adapter revision '${declared.revision}' but this adapter is revision '${MASTRA_ADAPTER_COMPATIBILITY.revision}'; refusing to execute.`,
+      `The activation declares adapter revision '${declared.revision}' but this adapter is revision '${marker.revision}'; refusing to execute.`,
     );
   }
   const declaredPackages = Object.entries(declared.runtimePackages ?? {}) as Array<
     [MastraPinnedPackageName | string, string]
   >;
-  const supportedPackages = Object.entries(MASTRA_ADAPTER_COMPATIBILITY.runtimePackages);
+  const supportedPackages = Object.entries(marker.runtimePackages);
   if (declaredPackages.length !== supportedPackages.length) {
     throw new VictMastraAdapterError(
       'VICT_MASTRA_ADAPTER_COMPATIBILITY_MISMATCH',
@@ -362,9 +399,7 @@ function assertAdapterCompatibility(activation: AgentProfileActivation): void {
     );
   }
   for (const [name, version] of declaredPackages) {
-    const supported = (MASTRA_ADAPTER_COMPATIBILITY.runtimePackages as Record<string, string>)[
-      name
-    ];
+    const supported = (marker.runtimePackages as Record<string, string>)[name];
     if (supported === undefined || supported !== version) {
       throw new VictMastraAdapterError(
         'VICT_MASTRA_ADAPTER_COMPATIBILITY_MISMATCH',
@@ -378,11 +413,13 @@ function assertAdapterCompatibility(activation: AgentProfileActivation): void {
 export class MastraProductAgent implements ProductAgentPort {
   readonly #activation: AgentProfileActivation;
   /** Defensively captured configuration — caller mutation is invisible. */
-  readonly #store: LibSQLStore;
-  readonly #threadCoordinator: MastraThreadCoordinator;
+  readonly #store: VictMastraStore;
+  readonly #logger: MastraSanitizedLogger;
+  readonly #threadCoordinator: MastraThreadCoordination;
   readonly #tracing: Readonly<Required<MastraTracingPolicy>>;
   readonly #agent: Agent;
   readonly #memory: Memory;
+  readonly #managedContext?: ReturnType<MastraMemoryService['bindContext']>;
   readonly #observability: Observability | undefined;
   readonly #metadata: Readonly<MastraAdapterMetadata>;
   /** Threads known for quiescence bookkeeping (ids only, never ownership). */
@@ -421,6 +458,11 @@ export class MastraProductAgent implements ProductAgentPort {
       );
     }
     this.#store = config.store;
+    this.#logger =
+      config.logger ??
+      (config.store instanceof HostedPostgresMastraStore
+        ? config.store.safeLogger
+        : new MastraSanitizedLogger());
     this.#threadCoordinator = config.threadCoordinator;
     this.#tracing = validateAndFreezeTracingPolicy(config.tracing);
     this.#metadata = deepFreeze(metadata);
@@ -428,6 +470,12 @@ export class MastraProductAgent implements ProductAgentPort {
 
     // Memory from the pinned policy (exact revision, resolved at activation).
     const memoryConfig = activation.memoryPolicy.artifact.config;
+    if (memoryConfig.managedContext)
+      this.#managedContext = config.managedMemory!.bindContext(
+        config.store as HostedPostgresMastraStore,
+        memoryConfig.managedContext,
+        config.capabilityTools?.recall,
+      );
     this.#memory = new Memory({
       storage: this.#store,
       options: {
@@ -440,6 +488,8 @@ export class MastraProductAgent implements ProductAgentPort {
         } as never,
       } as never,
     });
+
+    this.#memory.__setLogger(this.#logger);
 
     // Helper tools: bridged from the FROZEN snapshot bindings only. Mastra
     // tool names derived from helper ids must never alias — a collision is
@@ -498,6 +548,8 @@ export class MastraProductAgent implements ProductAgentPort {
       hooks: capabilityInputValidationHooks(tools),
     });
 
+    this.#agent.__setLogger(this.#logger);
+
     if (this.#tracing.sampling.type !== 'never') {
       // Registering on a Mastra instance binds the storage exporter so
       // traces are persisted into the DEDICATED observability domain.
@@ -507,8 +559,17 @@ export class MastraProductAgent implements ProductAgentPort {
         agents: { [profile.id]: this.#agent },
         storage: this.#store,
         observability,
+        logger: this.#logger,
       });
       void mastra;
+    } else {
+      // Registration propagates the safe logger to upstream tools and memory
+      // even when trace sampling is disabled.
+      void new Mastra({
+        agents: { [profile.id]: this.#agent },
+        storage: this.#store,
+        logger: this.#logger,
+      });
     }
   }
 
@@ -538,7 +599,41 @@ export class MastraProductAgent implements ProductAgentPort {
     // 1. Tracing safety first: an unsafe configuration never executes.
     validateAndFreezeTracingPolicy(config.tracing);
     // 2. Exact adapter-marker validation before anything is constructed.
-    assertAdapterCompatibility(activation);
+    if (
+      config.store instanceof HostedPostgresMastraStore &&
+      config.threadCoordinator !== config.store.coordinator
+    ) {
+      throw new VictMastraCompositionError('Hosted storage requires its own durable coordinator.');
+    }
+    const managed = activation.memoryPolicy.artifact.config.managedContext;
+    if (managed) {
+      if (
+        !(config.store instanceof HostedPostgresMastraStore) ||
+        !(config.managedMemory instanceof MastraMemoryService) ||
+        activation.memoryPolicy.artifact.config.lastMessages !== false ||
+        activation.memoryPolicy.artifact.config.workingMemory.enabled
+      )
+        throw new VictMastraCompositionError(
+          'Managed context requires its exact native service with duplicate history and working memory injection disabled.',
+        );
+      config.managedMemory.bindContext(config.store, managed);
+    } else if (config.managedMemory)
+      throw new VictMastraCompositionError('Managed memory requires a pinned activation binding.');
+    const sourceRecall = nativeRecallToolBinding(config.capabilityTools?.recall);
+    if (sourceRecall && sourceRecall.owner !== config.managedMemory)
+      throw new VictMastraCompositionError(
+        'Native recall must belong to the exact managed memory service.',
+      );
+    assertAdapterCompatibility(
+      activation,
+      config.store instanceof HostedPostgresMastraStore,
+      Boolean(
+        config.managedMemory &&
+        nativeRecallToolBinding(config.capabilityTools?.recall, config.managedMemory),
+      ),
+      config.store instanceof HostedPostgresMastraStore &&
+        config.store.memoryProfile === 'native-thread-recoverable',
+    );
     // 3. ONE factory invocation; metadata derives from the SAME returned
     // model instance that will execute every turn.
     const modelProfile = activation.profile.profile.modelProfile;
@@ -666,62 +761,66 @@ export class MastraProductAgent implements ProductAgentPort {
   }
 
   /**
-   * Durable message count for one thread (best-effort). Returns -1 when the
-   * count cannot be read (the barrier then falls back to requiring durable
-   * presence of at least one message; the deletion reconciliation rounds
-   * remain the backstop for straggler debounced saves).
-   */
-  async #durableMessageCount(threadId: string, resourceId: string): Promise<number> {
-    try {
-      const domain = await this.#store.getStore('memory');
-      if (domain === undefined) {
-        return -1;
-      }
-      const listed = await domain.listMessages({ threadId, resourceId });
-      return listed.messages.length;
-    } catch {
-      return -1;
-    }
-  }
-
-  /**
-   * Durable-presence barrier: poll the dedicated store until THIS turn's
-   * content is durably persisted — the thread exists AND at least one NEW
-   * message beyond the turn's baseline is present. Completion therefore
-   * depends on an actual persistence acknowledgement from the store, never
-   * on an arbitrary delay or on the presence of any historical message.
-   * The pinned save queue is debounced with a documented staleness flush,
-   * so queue-idle checks can race the enqueue; durable NEW presence is the
-   * property the deletion fence relies on. Bounded; never unbounded
-   * waiting. Returns `true` only when durable new presence was PROVEN.
+   * Verify the current attempt's expected transcript messages against the
+   * dedicated store inside the thread fence. A history count, queue
+   * acknowledgement or unrelated save cannot prove this.
    */
   async #awaitDurableTurnPersistence(
     threadId: string,
     resourceId: string,
-    baselineMessages: number,
+    expectedMessages: readonly MastraDBMessage[],
+    signal: AbortSignal | undefined,
   ): Promise<boolean> {
+    if (expectedMessages.length === 0) return false;
     const domain = await this.#store.getStore('memory');
-    if (domain === undefined) {
-      return false;
-    }
-    // Unknown baseline (read failure at turn start): require durable
-    // presence of at least one message.
-    const requiredCount = baselineMessages >= 0 ? baselineMessages : 0;
-    for (let attempt = 0; attempt < 150; attempt += 1) {
+    if (domain === undefined) return false;
+    // Mastra may append later steps to an existing assistant row. Also match
+    // the final text using the same working-memory redaction as its storage
+    // paths, so an earlier committed version cannot prove the finished reply.
+    const transcriptText = (message: MastraDBMessage): string =>
+      message.content.parts
+        .filter((part) => part.type === 'text')
+        .map((part) => removeWorkingMemoryTags(part.text).trim())
+        .join('');
+    const expected = new Map(
+      expectedMessages.map((message) => [
+        message.id,
+        { role: message.role, text: transcriptText(message) },
+      ]),
+    );
+    const messageIds = [...expected.keys()];
+    // Keep each exact lookup within both PostgreSQL and SQLite bind limits.
+    const batchSize = 200;
+    const deadline = performance.now() + 15_000;
+    do {
+      signal?.throwIfAborted();
       try {
-        const thread = await domain.getThreadById({ threadId, resourceId });
-        const listed = await domain.listMessages({ threadId, resourceId });
-        if (thread !== null && thread !== undefined && listed.messages.length > requiredCount) {
-          return true;
+        const remaining = new Set(messageIds);
+        for (let offset = 0; offset < messageIds.length; offset += batchSize) {
+          signal?.throwIfAborted();
+          const { messages } = await domain.listMessagesById({
+            messageIds: messageIds.slice(offset, offset + batchSize),
+          });
+          for (const message of messages) {
+            const witness = expected.get(message.id);
+            if (
+              witness?.role === message.role &&
+              message.threadId === threadId &&
+              message.resourceId === resourceId &&
+              witness.text === transcriptText(message)
+            ) {
+              remaining.delete(message.id);
+            }
+          }
         }
+        if (remaining.size === 0) return true;
       } catch {
         // transient read failure: keep polling within the bound
       }
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    // Bounded: persistence could NOT be proven; the caller fails the turn
-    // with VICT_AGENT_TURN_PERSISTENCE_UNCONFIRMED instead of emitting
-    // misleading success milestones.
+      const remainingMs = deadline - performance.now();
+      if (remainingMs <= 0) break;
+      await delay(Math.min(100, remainingMs), undefined, { signal });
+    } while (performance.now() < deadline);
     return false;
   }
 
@@ -791,482 +890,511 @@ export class MastraProductAgent implements ProductAgentPort {
     // completed deletion can never be partially undone by this turn's
     // still-pending saves. A turn starting on an already-fenced (deleted)
     // thread is refused; a thread owned by another actor is refused.
-    let releaseThread: (() => void) | undefined;
-    if (this.#threadCoordinator !== undefined) {
-      try {
-        const handle = this.#threadCoordinator.beginTurn(
-          request.threadId,
-          `vict-actor-${request.actorId}`,
-        );
-        releaseThread = () => handle.release();
-      } catch (error) {
-        const code =
-          error instanceof Error && error.name === 'MastraThreadFenceError'
-            ? 'VICT_AGENT_THREAD_FENCED'
-            : 'VICT_AGENT_THREAD_ACTOR_MISMATCH';
-        return await turnFailure(code);
-      }
+    if (this.#managedContext && !this.#managedContext.authorizesActor(request.actorId))
+      return await turnFailure('VICT_AGENT_THREAD_ACTOR_MISMATCH');
+    let threadHandle: MastraThreadTurnHandle;
+    try {
+      threadHandle = await this.#threadCoordinator.beginTurn(
+        request.threadId,
+        `vict-actor-${request.actorId}`,
+      );
+    } catch (error) {
+      const candidate = error instanceof Error && 'code' in error ? error.code : undefined;
+      const code =
+        candidate === 'VICT_AGENT_THREAD_FENCED' ||
+        candidate === 'VICT_AGENT_THREAD_ACTOR_MISMATCH' ||
+        candidate === 'VICT_AGENT_THREAD_BUSY'
+          ? candidate
+          : 'VICT_AGENT_TURN_PERSISTENCE_UNCONFIRMED';
+      this.#logger.error('thread-claim-failed');
+      return await turnFailure(code);
     }
 
-    try {
-      // 1. Neutral input processors (declared order) transform the input
-      // text. They are untrusted author code: any throw — and any non-string
-      // transform result — is a sanitized, deterministic turn failure;
-      // runTurn never rejects with a raw author message.
-      let inputText = request.input;
+    const execute = async (): Promise<AgentTurnOutcome> => {
       try {
-        for (const binding of this.#activation.processors) {
-          inputText = binding.artifact.transform(inputText);
-          if (typeof inputText !== 'string') {
-            return await turnFailure('VICT_AGENT_TURN_FAILED');
-          }
-        }
-      } catch {
-        return await turnFailure('VICT_AGENT_TURN_FAILED');
-      }
-
-      const profile = this.#activation.profile.profile;
-      const generation = profile.generation;
-      const tracingPolicy = this.#tracing;
-
-      // 2. The REAL pinned Mastra stream, memory-scoped by VICT identities.
-      const memoryResource = `vict-actor-${request.actorId}`;
-      let stream;
-      // Baseline durable message count for THIS turn's persistence barrier:
-      // completion must be proven by NEW durable content of this turn, never
-      // by the presence of any historical message. -1 = unknown (read
-      // failure); the barrier then requires durable presence of at least one
-      // message and the deletion reconciliation remains the backstop.
-      let baselineMessages = -1;
-      try {
-        const memoryThread = await this.#ensureThread(request.threadId, memoryResource);
-        baselineMessages = await this.#durableMessageCount(request.threadId, memoryResource);
-        stream = await this.#agent.stream(inputText, {
-          memory: { thread: memoryThread, resource: memoryResource },
-          // Durable milestone discipline: messages flush to the dedicated
-          // store at each step finish (not only via the debounced queue), so
-          // a turn's content is durable before the terminal event.
-          savePerStep: true,
-          ...(profile.turnPolicy.schema === 'vict.agent-turn-policy@2'
-            ? { stopWhen: () => false }
-            : { maxSteps: profile.turnPolicy.maxSteps }),
-          // Declared generation behavior is passed through the pinned
-          // invocation boundary EXACTLY as declared (absent stays absent).
-          modelSettings: {
-            ...(generation.temperature !== undefined
-              ? { temperature: generation.temperature }
-              : {}),
-            ...(generation.topP !== undefined ? { topP: generation.topP } : {}),
-            ...(generation.maxOutputTokens !== undefined
-              ? { maxOutputTokens: generation.maxOutputTokens }
-              : {}),
-            ...(generation.maxRetries !== undefined ? { maxRetries: generation.maxRetries } : {}),
-          },
-          ...(context.abortSignal !== undefined ? { abortSignal: context.abortSignal } : {}),
-          tracingOptions: {
-            hideInput: tracingPolicy.hideInput,
-            hideOutput: tracingPolicy.hideOutput,
-            metadata: {
-              victTurnId: request.turnId,
-              victActorId: request.actorId,
-              victThread: request.threadId,
-              victAgentProfileVersion: this.#metadata.agentProfileVersion,
-              ...(context.victRunId !== undefined ? { victRunId: context.victRunId } : {}),
-            },
-          },
-        } as never);
-      } catch (error) {
-        // Construction-level failures (actor mismatch, fenced thread,
-        // provider resolution) are sanitized — never a raw error.
-        if (error instanceof VictMastraAdapterError) {
-          return await turnFailure(error.code);
-        }
-        if (error instanceof Error && error.name === 'MastraThreadFenceError') {
-          return await turnFailure('VICT_AGENT_THREAD_FENCED');
-        }
-        if (error instanceof Error && error.name === 'MastraThreadActorMismatchError') {
-          return await turnFailure('VICT_AGENT_THREAD_ACTOR_MISMATCH');
-        }
-        return await turnFailure('VICT_AGENT_TURN_FAILED');
-      }
-
-      await emit({ kind: 'response.started' });
-
-      // 3. Normalize the stream deterministically; sanitize every failure.
-      let completedText = '';
-      let usage: AgentStreamUsage | undefined;
-      let status: AgentTurnOutcome['status'] = 'completed';
-      let errorCode: string | undefined;
-      let toolLimitExceeded = false;
-      const pendingToolCalls = new Map<string, string>();
-      // Occurrence terminal-milestone discipline (Stage 06B tool-state
-      // truthfulness): the FIRST terminal milestone for a tool-call
-      // occurrence identity is FINAL. A later result for the same
-      // occurrence can never add a contradicting terminal (both
-      // `tool.failed` AND `tool.completed` for one logical occurrence is
-      // impossible by construction) nor a duplicate one. Non-terminal
-      // reports (`in_progress`) never enter this map — the occurrence's
-      // terminal milestone stays reserved for the owner's truthful
-      // settlement. A call with an unusable identity shares the stable
-      // placeholder id; for indistinguishable occurrences first-terminal-
-      // wins is the only coherent rule.
-      const settledToolCalls = new Map<string, 'completed' | 'failed'>();
-      const emitToolTerminal = async (
-        toolCallId: string,
-        toolName: string,
-        terminal: 'completed' | 'failed',
-        code?: string,
-      ): Promise<void> => {
-        if (settledToolCalls.has(toolCallId)) {
-          return;
-        }
-        settledToolCalls.set(toolCallId, terminal);
-        if (terminal === 'completed') {
-          await emit({ kind: 'tool.completed', toolCallId, toolName });
-        } else {
-          await emit({
-            kind: 'tool.failed',
-            toolCallId,
-            toolName,
-            code: code ?? 'VICT_TOOL_FAILED',
-          });
-        }
-      };
-
-      try {
-        for await (const chunk of stream.fullStream) {
-          const type = (chunk as { type?: string }).type;
-          const payload = (chunk as { payload?: Record<string, unknown> }).payload ?? {};
-          // Declared trust policy for model-supplied metadata: a tool NAME
-          // is trusted only when it matches a PINNED helper tool; a tool
-          // CALL ID must be a bounded safe identifier. Anything else is
-          // normalized to the stable placeholder before it can appear in
-          // normalized events (never forwarded as trusted metadata).
-          const trustToolName = (value: unknown): string => {
-            const raw = typeof value === 'string' ? value : '';
-            return this.#pinnedToolNames.has(raw) ? raw : UNTRUSTED_TOOL_METADATA_PLACEHOLDER;
-          };
-          const trustToolCallId = (value: unknown): string => {
-            const raw = typeof value === 'string' ? value : '';
-            return TOOL_CALL_ID_PATTERN.test(raw) ? raw : UNTRUSTED_TOOL_METADATA_PLACEHOLDER;
-          };
-          switch (type) {
-            case 'tool-call': {
-              const toolCallId = trustToolCallId(payload.toolCallId);
-              const toolName = trustToolName(payload.toolName);
-              pendingToolCalls.set(toolCallId, toolName);
-              await emit({ kind: 'tool.requested', toolCallId, toolName });
-              await emit({ kind: 'tool.started', toolCallId, toolName });
-              break;
+        // 1. Neutral input processors (declared order) transform the input
+        // text. They are untrusted author code: any throw — and any non-string
+        // transform result — is a sanitized, deterministic turn failure;
+        // runTurn never rejects with a raw author message.
+        let inputText = request.input;
+        try {
+          for (const binding of this.#activation.processors) {
+            inputText = binding.artifact.transform(inputText);
+            if (typeof inputText !== 'string') {
+              return await turnFailure('VICT_AGENT_TURN_FAILED');
             }
-            case 'tool-result': {
-              const toolCallId = trustToolCallId(payload.toolCallId);
-              const toolName =
-                trustToolName(payload.toolName) === UNTRUSTED_TOOL_METADATA_PLACEHOLDER
-                  ? (pendingToolCalls.get(toolCallId) ?? UNTRUSTED_TOOL_METADATA_PLACEHOLDER)
-                  : (payload.toolName as string);
-              // The tool result value is UNTRUSTED (it may be a hostile
-              // container): every marker/milestone read goes through the
-              // shared total control-envelope inspection — direct member
-              // reads on a hostile Proxy can invoke a `get` trap and throw,
-              // which would abort the whole turn with a raw error.
-              const result = payload.result as unknown;
-              const helperFailureField = inspectControlField(result, 'victHelperFailure');
-              const helperMarkerPresent =
-                helperFailureField.kind === 'data' ||
-                helperFailureField.kind === 'present-unreadable';
-              const helperFailureCode =
-                helperFailureField.kind === 'data' && typeof helperFailureField.value === 'string'
-                  ? helperFailureField.value
-                  : undefined;
-              const errorField = inspectControlField(result, 'error');
-              const resultReportsError = errorField.kind === 'data' && errorField.value === true;
-              // Mastra reports a schema-rejected tool input as a tool
-              // result carrying `{ error: true }` (with the sanitized
-              // message from our Standard-Schema wrapper).
-              const failed = helperMarkerPresent || resultReportsError || payload.isError === true;
-              if (helperFailureCode === 'VICT_HELPER_TOOL_LIMIT_EXCEEDED') {
-                toolLimitExceeded = true;
+          }
+        } catch {
+          return await turnFailure('VICT_AGENT_TURN_FAILED');
+        }
+
+        const profile = this.#activation.profile.profile;
+        const generation = profile.generation;
+        const tracingPolicy = this.#tracing;
+
+        // 2. The REAL pinned Mastra stream, memory-scoped by VICT identities.
+        const memoryResource = `vict-actor-${request.actorId}`;
+        let stream;
+        try {
+          const memoryThread = await this.#ensureThread(request.threadId, memoryResource);
+          const selected = await this.#managedContext?.select({
+            threadId: request.threadId,
+            actorId: request.actorId,
+            turnId: request.turnId,
+            activationVersion: this.#activation.activationVersion,
+            agentProfileVersion: this.#activation.agentProfileVersion,
+            instructionsRef: {
+              id: this.#activation.instructions.artifact.id,
+              revision: this.#activation.instructions.artifact.revision,
+            },
+            memoryPolicyRef: {
+              id: this.#activation.memoryPolicy.artifact.id,
+              revision: this.#activation.memoryPolicy.artifact.revision,
+            },
+          });
+          stream = await this.#agent.stream(inputText, {
+            ...(selected ? { context: selected.context, system: selected.systemMessage } : {}),
+            memory: { thread: memoryThread, resource: memoryResource },
+            // Durable milestone discipline: messages flush to the dedicated
+            // store at each step finish (not only via the debounced queue), so
+            // a turn's content is durable before the terminal event.
+            savePerStep: true,
+            ...(profile.turnPolicy.schema === 'vict.agent-turn-policy@2'
+              ? { stopWhen: () => false }
+              : { maxSteps: profile.turnPolicy.maxSteps }),
+            // Declared generation behavior is passed through the pinned
+            // invocation boundary EXACTLY as declared (absent stays absent).
+            modelSettings: {
+              ...(generation.temperature !== undefined
+                ? { temperature: generation.temperature }
+                : {}),
+              ...(generation.topP !== undefined ? { topP: generation.topP } : {}),
+              ...(generation.maxOutputTokens !== undefined
+                ? { maxOutputTokens: generation.maxOutputTokens }
+                : {}),
+              ...(generation.maxRetries !== undefined ? { maxRetries: generation.maxRetries } : {}),
+            },
+            ...(context.abortSignal !== undefined ? { abortSignal: context.abortSignal } : {}),
+            tracingOptions: {
+              hideInput: tracingPolicy.hideInput,
+              hideOutput: tracingPolicy.hideOutput,
+              metadata: {
+                victTurnId: request.turnId,
+                victActorId: request.actorId,
+                victThread: request.threadId,
+                victAgentProfileVersion: this.#metadata.agentProfileVersion,
+                ...(context.victRunId !== undefined ? { victRunId: context.victRunId } : {}),
+              },
+            },
+          } as never);
+        } catch (error) {
+          // Construction-level failures (actor mismatch, fenced thread,
+          // provider resolution) are sanitized — never a raw error.
+          if (error instanceof VictMastraAdapterError) {
+            return await turnFailure(error.code);
+          }
+          if (error instanceof Error && error.name === 'MastraThreadFenceError') {
+            return await turnFailure('VICT_AGENT_THREAD_FENCED');
+          }
+          if (error instanceof Error && error.name === 'MastraThreadActorMismatchError') {
+            return await turnFailure('VICT_AGENT_THREAD_ACTOR_MISMATCH');
+          }
+          return await turnFailure('VICT_AGENT_TURN_FAILED');
+        }
+
+        await emit({ kind: 'response.started' });
+
+        // 3. Normalize the stream deterministically; sanitize every failure.
+        let completedText = '';
+        let usage: AgentStreamUsage | undefined;
+        let status: AgentTurnOutcome['status'] = 'completed';
+        let errorCode: string | undefined;
+        let toolLimitExceeded = false;
+        const pendingToolCalls = new Map<string, string>();
+        // Occurrence terminal-milestone discipline (Stage 06B tool-state
+        // truthfulness): the FIRST terminal milestone for a tool-call
+        // occurrence identity is FINAL. A later result for the same
+        // occurrence can never add a contradicting terminal (both
+        // `tool.failed` AND `tool.completed` for one logical occurrence is
+        // impossible by construction) nor a duplicate one. Non-terminal
+        // reports (`in_progress`) never enter this map — the occurrence's
+        // terminal milestone stays reserved for the owner's truthful
+        // settlement. A call with an unusable identity shares the stable
+        // placeholder id; for indistinguishable occurrences first-terminal-
+        // wins is the only coherent rule.
+        const settledToolCalls = new Map<string, 'completed' | 'failed'>();
+        const emitToolTerminal = async (
+          toolCallId: string,
+          toolName: string,
+          terminal: 'completed' | 'failed',
+          code?: string,
+        ): Promise<void> => {
+          if (settledToolCalls.has(toolCallId)) {
+            return;
+          }
+          settledToolCalls.set(toolCallId, terminal);
+          if (terminal === 'completed') {
+            await emit({ kind: 'tool.completed', toolCallId, toolName });
+          } else {
+            await emit({
+              kind: 'tool.failed',
+              toolCallId,
+              toolName,
+              code: code ?? 'VICT_TOOL_FAILED',
+            });
+          }
+        };
+
+        try {
+          for await (const chunk of stream.fullStream) {
+            const type = (chunk as { type?: string }).type;
+            const payload = (chunk as { payload?: Record<string, unknown> }).payload ?? {};
+            // Declared trust policy for model-supplied metadata: a tool NAME
+            // is trusted only when it matches a PINNED helper tool; a tool
+            // CALL ID must be a bounded safe identifier. Anything else is
+            // normalized to the stable placeholder before it can appear in
+            // normalized events (never forwarded as trusted metadata).
+            const trustToolName = (value: unknown): string => {
+              const raw = typeof value === 'string' ? value : '';
+              return this.#pinnedToolNames.has(raw) ? raw : UNTRUSTED_TOOL_METADATA_PLACEHOLDER;
+            };
+            const trustToolCallId = (value: unknown): string => {
+              const raw = typeof value === 'string' ? value : '';
+              return TOOL_CALL_ID_PATTERN.test(raw) ? raw : UNTRUSTED_TOOL_METADATA_PLACEHOLDER;
+            };
+            switch (type) {
+              case 'tool-call': {
+                const toolCallId = trustToolCallId(payload.toolCallId);
+                const toolName = trustToolName(payload.toolName);
+                pendingToolCalls.set(toolCallId, toolName);
+                await emit({ kind: 'tool.requested', toolCallId, toolName });
+                await emit({ kind: 'tool.started', toolCallId, toolName });
+                break;
               }
-              // Stage 06B tool-state truthfulness: the governed capability
-              // bridge's results are normalized through ONE closed mapping
-              // (the same function the bridge-level suites pin). A replay
-              // envelope is validated structurally at this boundary:
-              // `completed` → tool.completed; failed/declined/cancelled/
-              // outcome_unknown → tool.failed with the stable safe code;
-              // `in_progress` → NONTERMINAL (a running, unresolved, or
-              // ambiguous invocation NEVER produces a terminal event —
-              // zero tool.completed while the durable status is running);
-              // unknown/malformed/contradictory envelopes → tool.failed
-              // (fail closed, never completion, no envelope content
-              // forwarded — events carry stable codes only).
-              const capabilityEvent = normalizeCapabilityToolResultEvent(result);
-              if (capabilityEvent.kind !== 'not-capability') {
-                if (capabilityEvent.kind === 'completed' && failed) {
-                  // A hostile/contradictory chunk (completion content on a
-                  // failure-marked result) can never normalize as
-                  // completion: fail closed.
+              case 'tool-result': {
+                const toolCallId = trustToolCallId(payload.toolCallId);
+                const toolName =
+                  trustToolName(payload.toolName) === UNTRUSTED_TOOL_METADATA_PLACEHOLDER
+                    ? (pendingToolCalls.get(toolCallId) ?? UNTRUSTED_TOOL_METADATA_PLACEHOLDER)
+                    : (payload.toolName as string);
+                // The tool result value is UNTRUSTED (it may be a hostile
+                // container): every marker/milestone read goes through the
+                // shared total control-envelope inspection — direct member
+                // reads on a hostile Proxy can invoke a `get` trap and throw,
+                // which would abort the whole turn with a raw error.
+                const result = payload.result as unknown;
+                const helperFailureField = inspectControlField(result, 'victHelperFailure');
+                const helperMarkerPresent =
+                  helperFailureField.kind === 'data' ||
+                  helperFailureField.kind === 'present-unreadable';
+                const helperFailureCode =
+                  helperFailureField.kind === 'data' && typeof helperFailureField.value === 'string'
+                    ? helperFailureField.value
+                    : undefined;
+                const errorField = inspectControlField(result, 'error');
+                const resultReportsError = errorField.kind === 'data' && errorField.value === true;
+                // Mastra reports a schema-rejected tool input as a tool
+                // result carrying `{ error: true }` (with the sanitized
+                // message from our Standard-Schema wrapper).
+                const failed =
+                  helperMarkerPresent || resultReportsError || payload.isError === true;
+                if (helperFailureCode === 'VICT_HELPER_TOOL_LIMIT_EXCEEDED') {
+                  toolLimitExceeded = true;
+                }
+                // Stage 06B tool-state truthfulness: the governed capability
+                // bridge's results are normalized through ONE closed mapping
+                // (the same function the bridge-level suites pin). A replay
+                // envelope is validated structurally at this boundary:
+                // `completed` → tool.completed; failed/declined/cancelled/
+                // outcome_unknown → tool.failed with the stable safe code;
+                // `in_progress` → NONTERMINAL (a running, unresolved, or
+                // ambiguous invocation NEVER produces a terminal event —
+                // zero tool.completed while the durable status is running);
+                // unknown/malformed/contradictory envelopes → tool.failed
+                // (fail closed, never completion, no envelope content
+                // forwarded — events carry stable codes only).
+                const capabilityEvent = normalizeCapabilityToolResultEvent(result);
+                if (capabilityEvent.kind !== 'not-capability') {
+                  if (capabilityEvent.kind === 'completed' && failed) {
+                    // A hostile/contradictory chunk (completion content on a
+                    // failure-marked result) can never normalize as
+                    // completion: fail closed.
+                    await emitToolTerminal(
+                      toolCallId,
+                      toolName,
+                      'failed',
+                      'VICT_CAPABILITY_OUTCOME_UNKNOWN',
+                    );
+                    break;
+                  }
+                  if (capabilityEvent.kind === 'completed') {
+                    await emitToolTerminal(toolCallId, toolName, 'completed');
+                  } else if (capabilityEvent.kind === 'failed') {
+                    await emitToolTerminal(toolCallId, toolName, 'failed', capabilityEvent.code);
+                  }
+                  // `nonterminal` (the `in_progress` replay): the documented
+                  // non-terminal policy — no terminal event is emitted; the
+                  // occurrence's milestone stays open for the owner's
+                  // truthful settlement.
+                  break;
+                }
+                // Stage 06B: the governed capability bridge's structured safe
+                // denials (decline, awaiting timeout, authority denial) are
+                // honest tool failures with their stable non-echoing codes.
+                // The code is checked against the bridge's CLOSED vocabulary:
+                // an arbitrary or hostile value can never become an event
+                // code (it normalizes to VICT_CAPABILITY_OUTCOME_UNKNOWN).
+                const capabilityFailureField = inspectControlField(result, 'victCapabilityFailure');
+                if (
+                  capabilityFailureField.kind === 'data' &&
+                  typeof capabilityFailureField.value === 'string'
+                ) {
                   await emitToolTerminal(
                     toolCallId,
                     toolName,
                     'failed',
-                    'VICT_CAPABILITY_OUTCOME_UNKNOWN',
+                    isCapabilityToolFailureCode(capabilityFailureField.value)
+                      ? capabilityFailureField.value
+                      : 'VICT_CAPABILITY_OUTCOME_UNKNOWN',
                   );
                   break;
                 }
-                if (capabilityEvent.kind === 'completed') {
+                if (failed) {
+                  await emitToolTerminal(toolCallId, toolName, 'failed', 'VICT_TOOL_FAILED');
+                } else {
                   await emitToolTerminal(toolCallId, toolName, 'completed');
-                } else if (capabilityEvent.kind === 'failed') {
-                  await emitToolTerminal(toolCallId, toolName, 'failed', capabilityEvent.code);
                 }
-                // `nonterminal` (the `in_progress` replay): the documented
-                // non-terminal policy — no terminal event is emitted; the
-                // occurrence's milestone stays open for the owner's
-                // truthful settlement.
                 break;
               }
-              // Stage 06B: the governed capability bridge's structured safe
-              // denials (decline, awaiting timeout, authority denial) are
-              // honest tool failures with their stable non-echoing codes.
-              // The code is checked against the bridge's CLOSED vocabulary:
-              // an arbitrary or hostile value can never become an event
-              // code (it normalizes to VICT_CAPABILITY_OUTCOME_UNKNOWN).
-              const capabilityFailureField = inspectControlField(result, 'victCapabilityFailure');
-              if (
-                capabilityFailureField.kind === 'data' &&
-                typeof capabilityFailureField.value === 'string'
-              ) {
-                await emitToolTerminal(
-                  toolCallId,
-                  toolName,
-                  'failed',
-                  isCapabilityToolFailureCode(capabilityFailureField.value)
-                    ? capabilityFailureField.value
-                    : 'VICT_CAPABILITY_OUTCOME_UNKNOWN',
-                );
-                break;
-              }
-              if (failed) {
+              case 'tool-error': {
+                // A FAILED tool execution arrives as a tool-error chunk (for
+                // example, a contract-invalid input, or a budget denial whose
+                // envelope could not survive the helper's output contract):
+                // the raw error payload is never forwarded — only the stable
+                // sanitized event.
+                const toolCallId = trustToolCallId(payload.toolCallId);
+                const toolName =
+                  trustToolName(payload.toolName) === UNTRUSTED_TOOL_METADATA_PLACEHOLDER
+                    ? (pendingToolCalls.get(toolCallId) ?? UNTRUSTED_TOOL_METADATA_PLACEHOLDER)
+                    : (payload.toolName as string);
                 await emitToolTerminal(toolCallId, toolName, 'failed', 'VICT_TOOL_FAILED');
-              } else {
-                await emitToolTerminal(toolCallId, toolName, 'completed');
+                break;
               }
-              break;
-            }
-            case 'tool-error': {
-              // A FAILED tool execution arrives as a tool-error chunk (for
-              // example, a contract-invalid input, or a budget denial whose
-              // envelope could not survive the helper's output contract):
-              // the raw error payload is never forwarded — only the stable
-              // sanitized event.
-              const toolCallId = trustToolCallId(payload.toolCallId);
-              const toolName =
-                trustToolName(payload.toolName) === UNTRUSTED_TOOL_METADATA_PLACEHOLDER
-                  ? (pendingToolCalls.get(toolCallId) ?? UNTRUSTED_TOOL_METADATA_PLACEHOLDER)
-                  : (payload.toolName as string);
-              await emitToolTerminal(toolCallId, toolName, 'failed', 'VICT_TOOL_FAILED');
-              break;
-            }
-            case 'text-delta': {
-              const delta = typeof payload.text === 'string' ? payload.text : '';
-              await emit({ kind: 'text.delta', delta });
-              completedText += delta;
-              break;
-            }
-            case 'finish': {
-              const finishPayload = (
-                payload as {
-                  output?: {
-                    usage?: {
-                      inputTokens?: unknown;
-                      outputTokens?: unknown;
-                      totalTokens?: unknown;
+              case 'text-delta': {
+                const delta = typeof payload.text === 'string' ? payload.text : '';
+                await emit({ kind: 'text.delta', delta });
+                completedText += delta;
+                break;
+              }
+              case 'finish': {
+                const finishPayload = (
+                  payload as {
+                    output?: {
+                      usage?: {
+                        inputTokens?: unknown;
+                        outputTokens?: unknown;
+                        totalTokens?: unknown;
+                      };
                     };
-                  };
-                }
-              ).output;
-              const readCount = (value: unknown): number =>
-                typeof value === 'number' && Number.isFinite(value) ? value : 0;
-              const inputTokens = readCount(finishPayload?.usage?.inputTokens);
-              const outputTokens = readCount(finishPayload?.usage?.outputTokens);
-              usage = {
-                inputTokens,
-                outputTokens,
-                totalTokens:
-                  readCount(finishPayload?.usage?.totalTokens) || inputTokens + outputTokens,
-              };
-              break;
+                  }
+                ).output;
+                const readCount = (value: unknown): number =>
+                  typeof value === 'number' && Number.isFinite(value) ? value : 0;
+                const inputTokens = readCount(finishPayload?.usage?.inputTokens);
+                const outputTokens = readCount(finishPayload?.usage?.outputTokens);
+                usage = {
+                  inputTokens,
+                  outputTokens,
+                  totalTokens:
+                    readCount(finishPayload?.usage?.totalTokens) || inputTokens + outputTokens,
+                };
+                break;
+              }
+              case 'error': {
+                // Raw provider/Mastra error objects NEVER cross: stable code only.
+                status = 'failed';
+                errorCode = 'VICT_AGENT_TURN_FAILED';
+                break;
+              }
+              case 'abort':
+                status = 'cancelled';
+                break;
+              default:
+                break;
             }
-            case 'error': {
-              // Raw provider/Mastra error objects NEVER cross: stable code only.
-              status = 'failed';
-              errorCode = 'VICT_AGENT_TURN_FAILED';
-              break;
-            }
-            case 'abort':
-              status = 'cancelled';
-              break;
-            default:
-              break;
           }
-        }
-        if (status === 'completed' && context.abortSignal?.aborted === true) {
-          status = 'cancelled';
-        }
-      } catch {
-        status = context.abortSignal?.aborted ? 'cancelled' : 'failed';
-        errorCode = status === 'cancelled' ? undefined : 'VICT_AGENT_TURN_FAILED';
-      }
-
-      const traceId =
-        typeof (stream as { traceId?: unknown }).traceId === 'string'
-          ? (stream as { traceId: string }).traceId
-          : undefined;
-
-      // 4. Structured-output contract (declared, exact revision): its
-      // ACTUAL parser semantics — captured by reference at activation —
-      // run on the completed text. Failures are sanitized and stable. The
-      // returned verdict object is UNTRUSTED author data: its property
-      // access happens inside the protected boundary, and a hostile getter
-      // collapses to the same sanitized failure instead of rejecting
-      // runTurn with a raw error.
-      if (status === 'completed' && this.#activation.structuredOutput !== undefined) {
-        try {
-          const verdict = this.#activation.structuredOutput.artifact.parse(completedText) as {
-            ok?: unknown;
-          };
-          if (verdict?.ok !== true) {
-            status = 'failed';
-            errorCode = 'VICT_AGENT_STRUCTURED_OUTPUT_REJECTED';
+          if (status === 'completed' && context.abortSignal?.aborted === true) {
+            status = 'cancelled';
           }
         } catch {
-          status = 'failed';
-          errorCode = 'VICT_AGENT_STRUCTURED_OUTPUT_FAILED';
+          status = context.abortSignal?.aborted ? 'cancelled' : 'failed';
+          errorCode = status === 'cancelled' ? undefined : 'VICT_AGENT_TURN_FAILED';
         }
-      }
 
-      // 5. Guardrails (declared order) check the completed text — fail
-      // closed. Guardrails are untrusted: a THROWING guardrail, a THROWING
-      // property access on its returned verdict, and any code not declared
-      // in the artifact's closed failure-code set all map to the single
-      // stable framework code. Arbitrary author strings and raw canaries
-      // are never embedded into public VICT error codes.
-      if (status === 'completed') {
-        for (const binding of this.#activation.guardrails) {
+        const traceId =
+          typeof (stream as { traceId?: unknown }).traceId === 'string'
+            ? (stream as { traceId: string }).traceId
+            : undefined;
+
+        // 4. Structured-output contract (declared, exact revision): its
+        // ACTUAL parser semantics — captured by reference at activation —
+        // run on the completed text. Failures are sanitized and stable. The
+        // returned verdict object is UNTRUSTED author data: its property
+        // access happens inside the protected boundary, and a hostile getter
+        // collapses to the same sanitized failure instead of rejecting
+        // runTurn with a raw error.
+        if (status === 'completed' && this.#activation.structuredOutput !== undefined) {
           try {
-            const verdict = binding.artifact.check(completedText) as {
+            const verdict = this.#activation.structuredOutput.artifact.parse(completedText) as {
               ok?: unknown;
-              code?: unknown;
             };
             if (verdict?.ok !== true) {
               status = 'failed';
-              const returnedCode = typeof verdict?.code === 'string' ? verdict.code : undefined;
-              const declared = binding.artifact.failureCodes;
-              errorCode =
-                returnedCode !== undefined &&
-                declared !== undefined &&
-                declared.includes(returnedCode)
-                  ? `VICT_GUARDRAIL_${returnedCode}`
-                  : GUARDRAIL_REJECTED_CODE;
-              break;
+              errorCode = 'VICT_AGENT_STRUCTURED_OUTPUT_REJECTED';
             }
           } catch {
             status = 'failed';
-            errorCode = GUARDRAIL_REJECTED_CODE;
-            break;
+            errorCode = 'VICT_AGENT_STRUCTURED_OUTPUT_FAILED';
           }
         }
-      }
 
-      // 6. The per-turn tool budget is enforced independently of the step
-      // limit: the turn fails closed with a stable sanitized code when the
-      // budget blocked an invocation. The AUTHORITATIVE denial record is
-      // the turn scope's flag — set at the gate itself — so the failure
-      // does not depend on any denial envelope surviving the helper's
-      // application output contract.
-      if (status === 'completed') {
-        const scope = this.#turnScope.getStore();
-        if (toolLimitExceeded || scope?.budgetDenied === true) {
-          status = 'failed';
-          errorCode = 'VICT_AGENT_TOOL_LIMIT_EXCEEDED';
+        // 5. Guardrails (declared order) check the completed text — fail
+        // closed. Guardrails are untrusted: a THROWING guardrail, a THROWING
+        // property access on its returned verdict, and any code not declared
+        // in the artifact's closed failure-code set all map to the single
+        // stable framework code. Arbitrary author strings and raw canaries
+        // are never embedded into public VICT error codes.
+        if (status === 'completed') {
+          for (const binding of this.#activation.guardrails) {
+            try {
+              const verdict = binding.artifact.check(completedText) as {
+                ok?: unknown;
+                code?: unknown;
+              };
+              if (verdict?.ok !== true) {
+                status = 'failed';
+                const returnedCode = typeof verdict?.code === 'string' ? verdict.code : undefined;
+                const declared = binding.artifact.failureCodes;
+                errorCode =
+                  returnedCode !== undefined &&
+                  declared !== undefined &&
+                  declared.includes(returnedCode)
+                    ? `VICT_GUARDRAIL_${returnedCode}`
+                    : GUARDRAIL_REJECTED_CODE;
+                break;
+              }
+            } catch {
+              status = 'failed';
+              errorCode = GUARDRAIL_REJECTED_CODE;
+              break;
+            }
+          }
         }
-      }
 
-      // 7. Terminal milestones + usage.
-      if (usage !== undefined) {
-        await emit({ kind: 'usage.updated', usage });
-      }
-      if (status === 'completed') {
-        // Durable-before-terminal ordering: the conversation content of
-        // THIS turn must be durably present in the dedicated store (a NEW
-        // message beyond this turn's baseline — never merely queue-idle,
-        // never merely any historical message) BEFORE the memory/completion
-        // milestones are emitted, so the milestones are truthful and the
-        // deletion fence cannot be released ahead of the data. A persistence
-        // failure is NEVER swallowed into a success milestone: the turn
-        // fails with the stable persistence code instead.
-        this.#knownThreads.add(request.threadId);
-        let settled = true;
-        try {
-          await this.#memory.settled();
-          await this.#awaitMemoryQuiescence();
-          settled = false;
-          const durable = await this.#awaitDurableTurnPersistence(
-            request.threadId,
-            memoryResource,
-            baselineMessages,
-          );
-          settled = durable;
-        } catch {
-          settled = false;
+        // 6. The per-turn tool budget is enforced independently of the step
+        // limit: the turn fails closed with a stable sanitized code when the
+        // budget blocked an invocation. The AUTHORITATIVE denial record is
+        // the turn scope's flag — set at the gate itself — so the failure
+        // does not depend on any denial envelope surviving the helper's
+        // application output contract.
+        if (status === 'completed') {
+          const scope = this.#turnScope.getStore();
+          if (toolLimitExceeded || scope?.budgetDenied === true) {
+            status = 'failed';
+            errorCode = 'VICT_AGENT_TOOL_LIMIT_EXCEEDED';
+          }
         }
-        if (!settled) {
-          return await turnFailure('VICT_AGENT_TURN_PERSISTENCE_UNCONFIRMED');
+
+        // 7. Terminal milestones + usage.
+        if (usage !== undefined) {
+          await emit({ kind: 'usage.updated', usage });
         }
-        await emit({ kind: 'memory.updated', threadId: request.threadId });
-        // Durable content milestones carry a bounded REFERENCE to the
-        // completed content inside the designated, actor-authorized
-        // conversation store (vict-actor-<actorId> resource, thread+turn
-        // address) — never the content itself. The full text was already
-        // durably persisted to that store above (durable-before-milestone),
-        // so authorized readers reconstruct it from the authoritative
-        // conversation domain under its retention/deletion/export policy.
-        await emit({
-          kind: 'content.completed',
-          contentRef: `conversation:vict-actor-${request.actorId}/${request.threadId}/${request.turnId}`,
-        });
-        await emit({ kind: 'response.completed' });
-        return {
-          status,
-          text: completedText,
-          events,
-          ...(usage !== undefined ? { usage } : {}),
-          ...(this.#metadata.providerModelIdentity !== undefined
-            ? { providerModelIdentity: this.#metadata.providerModelIdentity }
-            : {}),
-          ...(traceId !== undefined ? { traceId } : {}),
-        };
-      }
-      if (status === 'cancelled') {
-        this.#knownThreads.add(request.threadId);
-        await emit({ kind: 'response.cancelled' });
-        return {
-          status,
-          events,
-          ...(usage !== undefined ? { usage } : {}),
-          ...(traceId !== undefined ? { traceId } : {}),
-        };
-      }
-      return await turnFailure(errorCode ?? 'VICT_AGENT_TURN_FAILED');
-    } catch {
-      if (context.abortSignal?.aborted) {
-        if (!events.some((event) => event.kind === 'response.cancelled'))
+        if (status === 'completed') {
+          // `getPersisted` is Mastra's complete response set, including steps
+          // removed from its unsaved queue. These are expected IDs. Only the
+          // exact store read below proves they were actually committed.
+          this.#knownThreads.add(request.threadId);
+          let settled = false;
+          try {
+            const transcript = stream.messageList.getPersisted;
+            const assistant = transcript.response
+              .db()
+              .filter((message) => message.role === 'assistant');
+            // A successful empty result has no assistant row. Its exact input
+            // commit is still required. A text-bearing result always requires
+            // an assistant witness, even if the stream exposed no such ID.
+            const expectedMessages =
+              assistant.length === 0 && completedText === ''
+                ? transcript.input.db().filter((message) => message.role === 'user')
+                : assistant;
+            await this.#memory.settled();
+            settled = await this.#awaitDurableTurnPersistence(
+              request.threadId,
+              memoryResource,
+              expectedMessages,
+              context.abortSignal,
+            );
+          } catch {
+            context.abortSignal?.throwIfAborted();
+          }
+          if (!settled) {
+            return await turnFailure('VICT_AGENT_TURN_PERSISTENCE_UNCONFIRMED');
+          }
+          await emit({ kind: 'memory.updated', threadId: request.threadId });
+          // Durable content milestones carry a bounded REFERENCE to the
+          // completed content inside the designated, actor-authorized
+          // conversation store (vict-actor-<actorId> resource, thread+turn
+          // address) — never the content itself. The full text was already
+          // durably persisted to that store above (durable-before-milestone),
+          // so authorized readers reconstruct it from the authoritative
+          // conversation domain under its retention/deletion/export policy.
+          await emit({
+            kind: 'content.completed',
+            contentRef: `conversation:vict-actor-${request.actorId}/${request.threadId}/${request.turnId}`,
+          });
+          await emit({ kind: 'response.completed' });
+          return {
+            status,
+            text: completedText,
+            events,
+            ...(usage !== undefined ? { usage } : {}),
+            ...(this.#metadata.providerModelIdentity !== undefined
+              ? { providerModelIdentity: this.#metadata.providerModelIdentity }
+              : {}),
+            ...(traceId !== undefined ? { traceId } : {}),
+          };
+        }
+        if (status === 'cancelled') {
+          this.#knownThreads.add(request.threadId);
           await emit({ kind: 'response.cancelled' });
-        return { status: 'cancelled', events };
+          return {
+            status,
+            events,
+            ...(usage !== undefined ? { usage } : {}),
+            ...(traceId !== undefined ? { traceId } : {}),
+          };
+        }
+        return await turnFailure(errorCode ?? 'VICT_AGENT_TURN_FAILED');
+      } catch {
+        if (context.abortSignal?.aborted) {
+          if (!events.some((event) => event.kind === 'response.cancelled'))
+            await emit({ kind: 'response.cancelled' });
+          return { status: 'cancelled', events };
+        }
+        return { status: 'failed', events, errorCode: 'VICT_AGENT_TURN_FAILED' };
       }
-      return { status: 'failed', events, errorCode: 'VICT_AGENT_TURN_FAILED' };
+    };
+    try {
+      return await threadHandle.run(execute);
+    } catch {
+      this.#logger.error('thread-scope-failed');
+      return await turnFailure('VICT_AGENT_TURN_PERSISTENCE_UNCONFIRMED');
     } finally {
-      releaseThread?.();
+      try {
+        await threadHandle.release();
+      } catch {
+        this.#logger.error('thread-release-failed');
+      }
     }
   }
 

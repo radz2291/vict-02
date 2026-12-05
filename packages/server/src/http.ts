@@ -11,6 +11,7 @@ import {
   type AgentStreamEvent,
 } from '@victframework/contracts';
 import { AuthenticationError, type ServerActorContext } from './auth.js';
+import { dispatchDraftOperator, type DraftOperatorPort } from './draft-operator.js';
 import { VictCommandService, VICT_COMMANDS, type VictCommandOutcome } from './commands.js';
 
 /**
@@ -153,6 +154,8 @@ export interface VictHttpServerOptions {
   readonly hub: AgentStreamHub;
   readonly stores: AgentControlStores;
   readonly server?: Server;
+  /** Opt-in draft capability. The stock server registers no draft routes. */
+  readonly draftOperator?: DraftOperatorPort;
 }
 
 /** The composed VICT HTTP server (transport + command + SSE). */
@@ -583,6 +586,27 @@ export function createVictHttpServer(options: VictHttpServerOptions): VictHttpSe
     // transport-to-service seams, not versioned commands.
     if (path === '/vict/v1/confirmations' && req.method === 'POST') {
       await handleConfirmationPrepare(actor, envelope, req, res);
+      return;
+    }
+    const draftRoute = /^\/vict\/v1\/draft\/operator\/(propose|bind|check|apply)$/.exec(path);
+    const draftVerb = draftRoute?.[1];
+    if (draftVerb === 'propose' || draftVerb === 'bind' || draftVerb === 'check' || draftVerb === 'apply') {
+      const port = options.draftOperator;
+      if (port === undefined || (draftVerb === 'bind' && port.bind === undefined)) {
+        throw new HttpError('VICT_HTTP_ROUTE_UNKNOWN', 404);
+      }
+      if (req.method !== 'POST') throw new HttpError('VICT_HTTP_METHOD_UNSUPPORTED', 405);
+      if (url.search !== '') throw new HttpError('VICT_HTTP_FIELD_INVALID', 400);
+      const disconnect = new AbortController();
+      const onDisconnect = () => disconnect.abort();
+      res.once('close', onDisconnect);
+      if (res.destroyed) disconnect.abort();
+      try {
+        const outcome = await dispatchDraftOperator(port, draftVerb, actor, envelope, disconnect.signal);
+        if (!res.destroyed) sendJson(res, outcome.status, outcome.body);
+      } finally {
+        res.off('close', onDisconnect);
+      }
       return;
     }
     const confirmationStatusMatch =

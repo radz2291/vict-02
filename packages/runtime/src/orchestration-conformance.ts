@@ -269,6 +269,8 @@ export function runOrchestrationConformanceSuite(
         const runtime = fixture.runtime;
         const overlap = { max: 0, active: 0 };
         let branchCalls = 0;
+        let releaseBranches!: () => void;
+        const bothBranchesEntered = new Promise<void>(resolve => { releaseBranches = resolve; });
         runtime
           .registerCapability({
             id: 'first',
@@ -288,7 +290,11 @@ export function runOrchestrationConformanceSuite(
               branchCalls += 1;
               overlap.active += 1;
               overlap.max = Math.max(overlap.max, overlap.active);
-              await new Promise((resolve) => setTimeout(resolve, 10));
+              // Synchronize on actual handler entry, not an assumed database
+              // latency. A runtime that serializes handlers cannot pass this
+              // barrier and still fails the runner's bounded timeout.
+              if (overlap.active === 2) releaseBranches();
+              await bothBranchesEntered;
               overlap.active -= 1;
               return `${String(input)}`;
             },

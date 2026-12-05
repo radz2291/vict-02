@@ -1,0 +1,11 @@
+VICT Mastra adapter (@victframework/mastra)
+Distributed under the Apache License, Version 2.0. See LICENSE.
+
+Quellight modified packages/mastra/src/adapter.ts for VHOST-025 to verify
+durable message IDs and final assistant text before completing a turn and to
+preserve output-free saves. The corresponding compiled adapter carries the
+change notice. The VICT C12 base source is
+a22615b014aa69f7501dc1504da5f9daad639786 and the applied source revision is
+db7f1ae5f004b64715fba76916a3d265683331e0.
+
+Registry dependencies are installed separately under their respective licenses.

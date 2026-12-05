@@ -392,6 +392,7 @@ export function runOrchestrationJoinSuite(
           branchA: async () => {
             active += 1;
             maxConcurrent = Math.max(maxConcurrent, active);
+            if (active === 2) release?.();
             await barrier;
             active -= 1;
             return CANARY_A;
@@ -399,6 +400,7 @@ export function runOrchestrationJoinSuite(
           branchB: async () => {
             active += 1;
             maxConcurrent = Math.max(maxConcurrent, active);
+            if (active === 2) release?.();
             await barrier;
             active -= 1;
             return CANARY_B;
@@ -412,10 +414,9 @@ export function runOrchestrationJoinSuite(
           joinFlowGraph({ joinContractId: 'conf-join-race' }),
         );
         expect(activated.ok).toBe(true);
-        // Both branches are released in the same tick: the store serializes
-        // the two final-arrival candidates; exactly one may fire the join.
-        const releaseNow = release as () => void;
-        setTimeout(releaseNow, 5);
+        // Release only after both handlers actually enter, independent of store
+        // setup/claim latency. The two final-arrival candidates then race; only
+        // one may fire the join. Serial handler execution times out and fails.
         const result = await runtime.run('seed', { concurrency: 4 });
         expect(result.status).toBe('completed');
         expect(maxConcurrent).toBe(2);

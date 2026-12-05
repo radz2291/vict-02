@@ -28,6 +28,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { compileApplicationPlaybook } from '@victframework/application';
 
 export interface ScaffoldVictAppOptions {
   /** The directory to scaffold into (created when missing). */
@@ -88,6 +89,99 @@ export const REQUIRED_PLATFORM_PACKAGES: readonly string[] = Object.freeze([
   '@victframework/sdk',
   '@victframework/store-sqlite',
 ]);
+
+export const SVELTEKIT_SQLITE_HOST_LANE = 'sveltekit-sqlite@1';
+
+export interface ScaffoldVictHostOptions extends ScaffoldVictAppOptions {
+  readonly hostLane: string;
+  /** A closed, versioned portable playbook request, not source code. */
+  readonly playbook?: unknown;
+}
+
+/** Discover the concrete supported host separately from playbook discovery. */
+export const SCAFFOLD_HOST_CATALOG = Object.freeze({
+  schema: 'vict.scaffold.host-catalog@1',
+  lanes: Object.freeze([
+    Object.freeze({
+      id: SVELTEKIT_SQLITE_HOST_LANE,
+      host: 'SvelteKit',
+      renderer: '@victframework/ui-svelte',
+      data: '@victframework/appdata-sqlite',
+      platformPackages: REQUIRED_PLATFORM_PACKAGES,
+    }),
+  ]),
+});
+
+function pinnedReleaseSet(dependencies: Readonly<Record<string, string>>): boolean {
+  if (dependencies === null || typeof dependencies !== 'object' || Array.isArray(dependencies)
+      || Object.getPrototypeOf(dependencies) !== Object.prototype) return false;
+  const pins = Object.getOwnPropertyDescriptors(dependencies);
+  return REQUIRED_PLATFORM_PACKAGES.every((name) => Object.hasOwn(pins, name))
+    && Reflect.ownKeys(pins).every((name) => {
+      if (typeof name !== 'string' || !/^@victframework\/[a-z][a-z0-9-]*$/.test(name)) return false;
+      const descriptor = pins[name];
+      return descriptor?.enumerable === true && 'value' in descriptor
+        && typeof descriptor.value === 'string'
+        && (
+          /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(descriptor.value)
+          || /^file:[^\r\n?#]+\.tgz$/.test(descriptor.value)
+        ) && descriptor.value.trim() === descriptor.value;
+    });
+}
+
+/** Explicit-lane scaffold for the agent path. No lane or release-set fallback. */
+export function scaffoldVictHost(options: ScaffoldVictHostOptions): ScaffoldVictAppResult {
+  if (options.hostLane !== SVELTEKIT_SQLITE_HOST_LANE) {
+    return { status: 'refused', reason: 'UNSUPPORTED_HOST_LANE' };
+  }
+  if (!pinnedReleaseSet(options.platformDependencies)) {
+    return { status: 'refused', reason: 'INVALID_PLATFORM_RELEASE_SET' };
+  }
+  if (options.targetDir.split(/[\\/]/).includes('..')) {
+    return { status: 'refused', reason: 'INVALID_TARGET_PATH' };
+  }
+  if (options.playbook === undefined) return scaffold(options);
+  const expanded = compileApplicationPlaybook(options.playbook);
+  if (!expanded.ok) return { status: 'refused', reason: expanded.code };
+  // The host owns its internal action route. This is not a portable
+  // compiler restriction: another host may not reserve the same path.
+  if (expanded.application.routes.some(({ path }) => path === '/api/act')) {
+    return { status: 'refused', reason: 'HOST_ROUTE_CONFLICT' };
+  }
+  if (options.appName !== expanded.application.name) {
+    return { status: 'refused', reason: 'PLAYBOOK_APP_NAME_MISMATCH' };
+  }
+  return scaffold(options, renderPlaybookDefinition(expanded.declarationJson));
+}
+
+/** The byte-stable portable declaration is literal data in the author-owned seam. */
+function renderPlaybookDefinition(declarationJson: string): string {
+  return `import { compileApplication } from '@victframework/application';
+import type { ApplicationPlan } from '@victframework/application';
+import type { ApplicationDefinition, CapabilityDefinition, Contract, ResourceDefinition } from '@victframework/sdk';
+
+// Author-owned: parameters were expanded to the ordinary application declaration below.
+const declaration = ${declarationJson} satisfies {
+  readonly application: ApplicationDefinition;
+  readonly resources: readonly ResourceDefinition[];
+};
+
+export const { application, resources } = declaration;
+export const contracts: readonly Contract<unknown>[] = [];
+export const capabilities: readonly CapabilityDefinition<unknown, unknown>[] = [];
+export const capabilityEffects: readonly {
+  readonly actionId: string;
+  run(value: unknown, data: import('@victframework/application').ApplicationDataAdapter): Promise<void>;
+}[] = [];
+export const grants: readonly string[] = [];
+
+export function compileAppPlan(): ApplicationPlan {
+  const result = compileApplication({ application, resources });
+  if (!result.ok) throw new Error('The application definition is invalid.');
+  return result.plan;
+}
+`;
+}
 
 /** Validate the application/package names up front (closed, safe values). */
 function validateNames(options: ScaffoldVictAppOptions): string | undefined {
@@ -159,8 +253,8 @@ function checkPathSafety(targetDir: string): string | undefined {
   }
   for (const segment of segments) {
     current = join(current, segment);
-    if (existsSync(current)) {
-      const stat = lstatSync(current);
+    const stat = lstatSync(current, { throwIfNoEntry: false });
+    if (stat !== undefined) {
       if (stat.isSymbolicLink()) {
         return `The target path crosses a symbolic link at '${segment}'; refusing to scaffold.`;
       }
@@ -193,6 +287,13 @@ function checkPathSafety(targetDir: string): string | undefined {
  * conflict outcomes; returns a structured result instead.
  */
 export function scaffoldVictApp(options: ScaffoldVictAppOptions): ScaffoldVictAppResult {
+  return scaffold(options);
+}
+
+function scaffold(
+  options: ScaffoldVictAppOptions,
+  playbookDefinition?: string,
+): ScaffoldVictAppResult {
   const nameProblem = validateNames(options);
   if (nameProblem !== undefined) {
     return { status: 'refused', reason: nameProblem };
@@ -213,17 +314,27 @@ export function scaffoldVictApp(options: ScaffoldVictAppOptions): ScaffoldVictAp
     return { status: 'refused', reason: safety };
   }
 
-  const files = templates(targetDir, options.appName, packageName, options.platformDependencies);
+  const files = templates(targetDir, options.appName, packageName, options.platformDependencies)
+    .map(([path, content]) => [
+      path,
+      path === 'src/lib/application/definition.ts' && playbookDefinition !== undefined
+        ? playbookDefinition : content,
+    ] as const);
 
   // NON-DESTRUCTIVE: check every existing file first; write only when the
   // complete set is either absent or byte-identical.
   const conflicts: string[] = [];
-  let anyMissing = false;
+  const missing: (readonly [string, string])[] = [];
   for (const [relativePath, content] of files) {
     const fullPath = join(targetDir, relativePath);
-    if (existsSync(fullPath)) {
-      const stat = lstatSync(fullPath);
-      if (stat.isSymbolicLink()) {
+    // Validate the nested parent chain too, including app-owned island folders.
+    if (checkPathSafety(dirname(fullPath)) !== undefined) {
+      conflicts.push(relativePath);
+      continue;
+    }
+    const stat = lstatSync(fullPath, { throwIfNoEntry: false });
+    if (stat !== undefined) {
+      if (!stat.isFile() || stat.isSymbolicLink()) {
         conflicts.push(relativePath);
         continue;
       }
@@ -238,20 +349,32 @@ export function scaffoldVictApp(options: ScaffoldVictAppOptions): ScaffoldVictAp
         conflicts.push(relativePath);
       }
     } else {
-      anyMissing = true;
+      missing.push([relativePath, content]);
     }
   }
   if (conflicts.length > 0) {
     return { status: 'conflict', conflicts };
   }
-  if (!anyMissing) {
+  if (missing.length === 0) {
     return { status: 'unchanged', files: GENERATED_FILES };
   }
 
-  for (const [relativePath, content] of files) {
+  for (const [relativePath, content] of missing) {
     const fullPath = join(targetDir, relativePath);
-    mkdirSync(dirname(fullPath), { recursive: true });
-    writeFileSync(fullPath, content, { encoding: 'utf8' });
+    if (checkPathSafety(dirname(fullPath)) !== undefined) {
+      return { status: 'conflict', conflicts: [relativePath] };
+    }
+    try {
+      mkdirSync(dirname(fullPath), { recursive: true });
+      // Exclusive create never opens an existing file for writing, even if
+      // it appeared after discovery or is already byte-identical.
+      writeFileSync(fullPath, content, { encoding: 'utf8', flag: 'wx' });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        return { status: 'conflict', conflicts: [relativePath] };
+      }
+      throw error;
+    }
   }
   return { status: 'created', files: GENERATED_FILES };
 }
@@ -267,6 +390,8 @@ function templates(
   platformDependencies: Readonly<Record<string, string>>,
 ): readonly (readonly [string, string])[] {
   const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
+  // Preserve existing ordinary title bytes and escape TS single-quoted data.
+  const safeTitle = JSON.stringify(appName).slice(1, -1).replaceAll("'", "\\'");
   // Deterministic release-set serialization: sorted keys, exact specs.
   const platformDependenciesJson = Object.fromEntries(
     Object.entries(platformDependencies).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
@@ -420,6 +545,7 @@ export const itemResource = defineResource({
     { name: 'id', type: 'string', required: true, label: 'Id' },
     { name: 'title', type: 'string', required: true, label: 'Title' },
     { name: 'status', type: 'string', label: 'Status' },
+    { name: 'qty', type: 'number', label: 'Quantity' },
   ],
   queries: { list: { sort: ['title'], pagination: true } },
   mutations: [
@@ -433,7 +559,7 @@ export const application = defineApplication({
   schema: APPLICATION_DEFINITION_SCHEMA_V2,
   id: 'app.starter',
   revision: '1',
-  name: '${appName}',
+  name: '${safeTitle}',
   routes: [
     { id: 'home', path: '/', screenId: 's.dashboard', nav: { label: 'Dashboard', order: 1 } },
     { id: 'items', path: '/items', screenId: 's.items', nav: { label: 'Items', order: 2 } },
@@ -441,7 +567,7 @@ export const application = defineApplication({
   screens: [
     {
       id: 's.dashboard',
-      title: '${appName}',
+      title: '${safeTitle}',
       layout: [
         {
           name: 'main',
@@ -454,8 +580,8 @@ export const application = defineApplication({
               kind: 'bar',
               xField: 'status',
               yField: 'qty',
-              summary: 'Records per status',
-              title: 'Records per status',
+              summary: 'Quantity by status',
+              title: 'Quantity by status',
             },
           ],
         },
@@ -492,7 +618,7 @@ export const application = defineApplication({
       viewId: 'v.items',
       resourceId: 'items',
       resourceRevision: '1',
-      fields: ['id', 'title', 'status'],
+      fields: ['id', 'title', 'status', 'qty'],
     },
   ],
   actions: [
@@ -561,7 +687,6 @@ export function compileAppPlan(): ApplicationPlan {
     ],
     [
       'src/lib/components/README.md',
-      'src/lib/components/registry.ts',
       `# Code islands (author-owned)
 
 Everything in this directory is YOURS. The Vict scaffolder created it once

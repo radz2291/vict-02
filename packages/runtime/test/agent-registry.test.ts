@@ -468,3 +468,45 @@ describe('restart restoration (Stage 02 model)', () => {
     }
   });
 });
+
+describe('managed context policy declaration', () => {
+  it('pins an explicit managed policy and refuses duplicate history/WM injection', () => {
+    const binding = { id: 'generic.native-memory', revision: 'content-digest' };
+    const install = (config: unknown) =>
+      new AgentProfileRegistry().installArtifacts([
+        { kind: 'memory-policy', id: 'memory.managed', revision: '1', config } as AgentArtifact,
+      ]);
+    expect(() =>
+      install({
+        lastMessages: false,
+        workingMemory: { enabled: false },
+        semanticRecall: false,
+        managedContext: binding,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      install({
+        lastMessages: 10,
+        workingMemory: { enabled: false },
+        semanticRecall: false,
+        managedContext: binding,
+      }),
+    ).toThrow();
+    expect(() =>
+      install({
+        lastMessages: false,
+        workingMemory: { enabled: true, template: '# Preferences' },
+        semanticRecall: false,
+        managedContext: binding,
+      }),
+    ).toThrow();
+    expect(() =>
+      install({
+        lastMessages: false,
+        workingMemory: { enabled: false },
+        semanticRecall: false,
+        managedContext: { ...binding, model: 'unselected' },
+      }),
+    ).toThrow();
+  });
+});

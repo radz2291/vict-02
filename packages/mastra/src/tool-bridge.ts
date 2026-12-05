@@ -1,3 +1,4 @@
+import { markNativeRecallBridge } from './native-recall.js';
 import {captureInputValidationFeedbackPolicy,inputValidationFeedback,type InputValidationFeedbackResolver,type InputValidationFeedbackPolicy} from './input-validation-feedback.js';
 import { createTool } from '@mastra/core/tools';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1301,6 +1302,7 @@ export function bridgeCapabilityToolToMastra(
       }catch(error){if(current.rejection&&!current.entered)return {error:true,message:current.rejection};throw error;}finally{current.settled=true;}
     });
   }
+  markNativeRecallBridge(tool as object,definition);
   return tool;
 }
 
@@ -2054,6 +2056,11 @@ export function runWithBridgeTurnScope<T>(
   run: () => Promise<T>,
 ): Promise<T> {
   return turnScopeStorage.run(scope, run);
+}
+
+export function currentMemoryReadTurnScope(): (BridgeTurnContext & {readonly threadId:string}) | undefined {
+  const scope=turnScopeStorage.getStore();
+  return scope ? Object.freeze({...scope}) : undefined;
 }
 
 function readTurnScope(): BridgeTurnContext | undefined {

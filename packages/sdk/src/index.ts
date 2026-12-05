@@ -199,3 +199,4 @@ export type {
   UiDocumentPin,
   UiDocumentScreenReference,
 } from './application-v3.js';
+export * from './description.js';
