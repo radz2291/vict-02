@@ -15,6 +15,7 @@ import {
 } from '@victframework/sdk';
 import type { UiRenderInstruction } from '@victframework/ui';
 import type { ApplicationPlan } from './compile.js';
+import type { NativeHostDescriptionEvidence } from './native-binding.js';
 import { sha256 as sha256Pure } from './sha256.js';
 
 type Evidence = DescriptionEntity['evidence'][number];
@@ -254,8 +255,21 @@ export function projectApplicationDescription(
   plan: ApplicationPlan,
   activations: readonly DescriptionActivationFacts[] = [],
 ): ApplicationDescription {
+  return projectNativeApplicationDescription(plan, activations);
+}
+
+/** Internal: installed native evidence must be resolved through the selected handle. */
+export function projectNativeApplicationDescription(
+  plan: ApplicationPlan,
+  activations: readonly DescriptionActivationFacts[],
+  native?: NativeHostDescriptionEvidence,
+): ApplicationDescription {
   const facts = new Facts(structuralToken(plan.applicationId));
   const root = 'app';
+  const nativeTargets = new Map(native?.targets.map((target) => [target.actionId, target]));
+  const nativeFragment = native
+    ? facts.fragment('host', 'native-binding', '1', native.digest)
+    : undefined;
   const e = (kind: DescriptionKind, id: string, scope = root) =>
     structuralKey(facts.app, kind, scope, id);
   const src = facts.fragment(
@@ -350,7 +364,9 @@ export function projectApplicationDescription(
           effect === 'read' ? 'reads' : 'writes',
           key,
           e('resource', action.resourceId),
-          src,
+          nativeTargets.get(action.id)?.kind === 'mutation' && nativeFragment
+            ? nativeFragment
+            : src,
         );
       } else {
         facts.relation('binds', key, e('resource', action.resourceId), src);
@@ -361,7 +377,8 @@ export function projectApplicationDescription(
           reasonCode: 'SOURCE_UNAVAILABLE',
         });
       }
-      facts.relation('binds', key, boundary, src);
+      if (nativeTargets.get(action.id)?.kind !== 'mutation')
+        facts.relation('binds', key, boundary, src);
     } else if (action.kind === 'local') facts.relation('binds', key, boundary, src);
     else if (action.kind === 'capability') {
       const ref = facts.entity(
@@ -609,6 +626,16 @@ export function projectApplicationDescription(
       activation.activationVersion,
     );
     facts.relation('contains', application, flow, fragment);
+    if (nativeFragment)
+      for (const target of nativeTargets.values()) {
+        if (
+          target.kind === 'workflow' &&
+          target.graphId === activation.graphId &&
+          target.activationVersion === activation.activationVersion
+        ) {
+          facts.relation('invokes', e('action', target.actionId), flow, nativeFragment);
+        }
+      }
     for (const node of activation.nodes)
       facts.entity('step', activation.graphId, node.id, fragment);
     for (const binding of activation.bindings) {

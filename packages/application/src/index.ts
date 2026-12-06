@@ -65,6 +65,8 @@ export type {
   DataSort,
 } from './data.js';
 export { projectApplicationDescription } from './description.js';
+export { createNativeApplicationHost } from './native-binding.js';
+export type { NativeApplicationMount, NativeWorkflowRegistration, NativeActor, NativeActionRequest, NativeActionReceipt, NativeActionResult } from './native-binding.js';
 export { createInstallationDescriptionCapture } from './installation-description.js';
 export type {
   CaptureDescriptionResult,

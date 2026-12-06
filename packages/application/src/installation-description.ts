@@ -9,6 +9,7 @@ import type {
   SelectionStamp,
 } from '@victframework/sdk';
 import type { ApplicationPlan } from './compile.js';
+import { readNativeHostEvidence, type NativeHostEvidenceHandle } from './native-binding.js';
 import {
   computeReleaseVersion,
   compileApplicationRelease,
@@ -18,6 +19,7 @@ import {
 import {
   DescriptionError,
   projectApplicationDescription,
+  projectNativeApplicationDescription,
   structuralKey,
   structuralToken,
 } from './description.js';
@@ -33,6 +35,8 @@ export interface DeploymentObservation {
   readonly structureDigest: string;
   /** Internal store scope. Compared only, never exported. */
   readonly storeScope: string;
+  /** Internal distinction used to fail closed on an interrupted native capture. */
+  readonly nativeBinding?: true;
 }
 export type RuntimeSelectionEvidence =
   | { readonly state: 'selected'; readonly activationVersion: string; readonly revision: string }
@@ -47,6 +51,7 @@ export interface LocalInstallationAuthorities {
         readonly plan: ApplicationPlan;
         readonly release: FrozenApplicationRelease;
         readonly context: CompileReleaseContext;
+        readonly nativeEvidence?: NativeHostEvidenceHandle;
       }
     | undefined
   >;
@@ -95,7 +100,8 @@ function sameDeployment(a: DeploymentObservation, b: DeploymentObservation): boo
     a.appVersion === b.appVersion &&
     a.releaseVersion === b.releaseVersion &&
     a.structureDigest === b.structureDigest &&
-    a.storeScope === b.storeScope
+    a.storeScope === b.storeScope &&
+    a.nativeBinding === b.nativeBinding
   );
 }
 function sameSelection(a: RuntimeSelectionEvidence, b: RuntimeSelectionEvidence): boolean {
@@ -114,6 +120,7 @@ function snapshotDeployment(value: DeploymentObservation): DeploymentObservation
     releaseVersion: structuralToken(value.releaseVersion),
     structureDigest: structuralToken(value.structureDigest),
     storeScope: value.storeScope,
+    ...(value.nativeBinding === true ? { nativeBinding: true } : {}),
   };
 }
 function copySelection(value: RuntimeSelectionEvidence): RuntimeSelectionEvidence {
@@ -161,6 +168,10 @@ export function createInstallationDescriptionCapture(
         );
       const binding = await authorities.readBinding(abort.signal);
       const handle = await authorities.readHostBinding?.(abort.signal);
+      if (first.nativeBinding) {
+        const immediate = await authorities.readDeployment(abort.signal);
+        if (!immediate || !sameDeployment(first, snapshotDeployment(immediate))) return changed;
+      }
       if (binding && handle) return conflict;
       const measured = handle ? readMeasuredHostBinding(handle) : undefined;
       if (handle && !measured) return conflict;
@@ -189,6 +200,10 @@ export function createInstallationDescriptionCapture(
         measured.receipt.structureDigest !== first.structureDigest
       )
         return conflict;
+      const native = binding?.nativeEvidence
+        ? readNativeHostEvidence(binding.nativeEvidence, plan)
+        : undefined;
+      if (Boolean(first.nativeBinding) !== Boolean(native)) return conflict;
       const compilerFacts = projectApplicationDescription(plan);
       if (compilerFacts.structureDigest !== first.structureDigest) return conflict;
       const stamps: SelectionStamp[] = [];
@@ -202,6 +217,10 @@ export function createInstallationDescriptionCapture(
             first.storeScope,
             abort.signal,
           );
+          if (first.nativeBinding) {
+            const immediate = await authorities.readDeployment(abort.signal);
+            if (!immediate || !sameDeployment(first, snapshotDeployment(immediate))) return changed;
+          }
           if (
             !exact ||
             exact.graphId !== graph ||
@@ -238,9 +257,22 @@ export function createInstallationDescriptionCapture(
         )
       )
         return unknown;
-      let projected = exactGraphs.length
-        ? projectApplicationDescription(plan, exactGraphs)
-        : compilerFacts;
+      if (
+        native?.targets.some(
+          (target) =>
+            target.kind === 'workflow' &&
+            !exactGraphs.some(
+              (graph) =>
+                graph.graphId === target.graphId &&
+                graph.activationVersion === target.activationVersion,
+            ),
+        )
+      )
+        return unknown;
+      let projected =
+        exactGraphs.length || native
+          ? projectNativeApplicationDescription(plan, exactGraphs, native)
+          : compilerFacts;
       if (measured) projected = addHostBindingProvenance(projected, measured.receipt);
       for (const [graph, selection] of selections) {
         if (

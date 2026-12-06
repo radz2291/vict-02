@@ -19,3 +19,9 @@ For a promised delayed effect, test actual delivery, not just storage of a prefe
 
 ## Prove one custom leaf against the real host before broad use
 If public components need a bounded wrapper, read the installed component registry and actual renderer's props, emit surface and event contract for this exact package closure. In the qualified DocumentHost lane a custom component receives props and io; it emits published events with io.emit(name, payload), not a top-level emit prop. Confirm against the actual installed export instead of assuming another lane uses the same ABI. Before composing the full app, instrument or test one real child click/input and assert the declared native binding changes visible state in the built browser. Type-check, compile, and a passing direct mutation test do not exercise this seam.
+
+## Native Stage 02 binding proof
+
+For a bounded local application with a pinned workflow capability and a governed resource mutation, use `createNativeApplicationHost` from `@victframework/application`. This host only selects a genuine plan produced by the compiler in the same process and checks the mounted provider, contracts, and selected activation before publishing it. Give the browser a narrow renderer/transport; the server resolves actor grants, and the generation sent by the browser is only a stale-request precondition. The host's normal dispatch and installed description draw from the same checked release selection.
+
+Use the Relay Desk proof in the repository at `examples/cf03-native-binding-proof/README.md` to reproduce a workflow and a direct mutation. An installed relationship is not a record write. For a workflow, a completed VICT run is separately readable under receipt authority, and a domain effect is uncertain without its own trusted acknowledgement. Keep the proof's local synthetic-role selector out of real application authentication; registration and renderer metadata do not grant permission.
