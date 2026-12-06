@@ -8,7 +8,7 @@ type Expanded = Extract<ReturnType<typeof compileApplicationPlaybook>, { ok: tru
 
 export const YAML_COMPILER_PACKAGE = '@victframework/scaffolder';
 
-const definition = `import { checked } from '@victframework/scaffolder/composite';
+export const YAML_PLAYBOOK_LOADER = `import { checked } from '@victframework/scaffolder/composite';
 import type { ApplicationDataAdapter } from '@victframework/application';
 import type { CapabilityDefinition, Contract } from '@victframework/sdk';
 
@@ -66,7 +66,7 @@ export function yamlPlaybookScaffold(expanded: Expanded) {
   try {
     const { created } = scaffold(stage, { app, fragments }, {});
     return {
-      definition,
+      definition: YAML_PLAYBOOK_LOADER,
       additional: created.map((file) => [file, readFileSync(join(stage, file), 'utf8')] as const),
     };
   } finally {

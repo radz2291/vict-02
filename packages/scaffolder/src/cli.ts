@@ -156,7 +156,7 @@ if (argv[0] === 'composite' && argv[1] === 'discover') {
   function usage(): never {
     console.error(
       'Usage: vict-scaffold <targetDir> <appName> [packageName] --release-set <file.json>' +
-        ' [--host sveltekit-sqlite@1] [--playbook <request.json>] [--declaration yaml] [--json]\n' +
+        ' [--host sveltekit-sqlite@1] [--playbook <request.json>] [--declaration yaml|ts] [--json]\n' +
         '       vict-scaffold catalog | playbook <request.json>',
     );
     process.exit(2);
@@ -197,7 +197,9 @@ if (argv[0] === 'composite' && argv[1] === 'discover') {
     releasePath === undefined ||
     positional.length > 3 ||
     (playbookPath !== undefined && hostLane === undefined) ||
-    (declaration !== undefined && (declaration !== 'yaml' || playbookPath === undefined))
+    (declaration !== undefined && hostLane === undefined) ||
+    (declaration !== undefined && declaration !== 'yaml' && declaration !== 'ts') ||
+    (declaration === 'yaml' && playbookPath === undefined)
   )
     usage();
 
@@ -223,7 +225,7 @@ if (argv[0] === 'composite' && argv[1] === 'discover') {
           ...options,
           hostLane,
           playbook,
-          ...(declaration === 'yaml' ? { declaration } : {}),
+          ...(declaration === 'yaml' || declaration === 'ts' ? { declaration } : {}),
         });
   if (jsonOutput) {
     console.log(JSON.stringify(result));

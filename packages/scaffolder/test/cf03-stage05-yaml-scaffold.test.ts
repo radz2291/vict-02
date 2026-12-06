@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -71,7 +71,8 @@ it('validates the exact installed YAML compiler, emits modular runnable source, 
       scaffoldVictHost({ ...options, playbook: { ...playbook, grants: ['operator'] } }),
     ).toEqual({ status: 'refused', reason: 'INVALID_REQUEST' });
     expect(existsSync(targetDir)).toBe(false);
-    expect(scaffoldVictHost(options)).toMatchObject({
+    const { declaration: _explicitYaml, ...automatic } = options;
+    expect(scaffoldVictHost(automatic)).toMatchObject({
       status: 'created',
       files: expect.arrayContaining([
         'app.yaml',
@@ -80,7 +81,27 @@ it('validates the exact installed YAML compiler, emits modular runnable source, 
         'src/routes/api/act/+server.ts',
       ]),
     });
+    expect(scaffoldVictHost(automatic).status).toBe('unchanged');
     expect(scaffoldVictHost(options).status).toBe('unchanged');
+
+    const legacy = { ...automatic, targetDir: join(work, 'legacy') };
+    expect(scaffoldVictHost({ ...legacy, declaration: 'ts' }).status).toBe('created');
+    const definitionPath = join(legacy.targetDir, 'src/lib/application/definition.ts');
+    const before = readFileSync(definitionPath, 'utf8');
+    expect(scaffoldVictHost(legacy).status).toBe('unchanged');
+    expect(readFileSync(definitionPath, 'utf8')).toBe(before);
+    const incidental = join(legacy.targetDir, 'app.yaml');
+    expect(existsSync(incidental)).toBe(false);
+    writeFileSync(incidental, '# Owned by a different tool.\n');
+    expect(scaffoldVictHost(legacy).status).toBe('unchanged');
+    expect(readFileSync(definitionPath, 'utf8')).toBe(before);
+    expect(readFileSync(incidental, 'utf8')).toBe('# Owned by a different tool.\n');
+
+    const unqualified = {
+      ...automatic, targetDir: join(work, 'unqualified'), platformDependencies: missingPin,
+    };
+    expect(scaffoldVictHost(unqualified).status).toBe('created');
+    expect(existsSync(join(unqualified.targetDir, 'app.yaml'))).toBe(false);
     const C = checked(targetDir, {});
     expect(C.candidate.declaration.actions).toEqual([
       expect.objectContaining({ kind: 'query', id: 'q.register.sign-offs' }),
@@ -107,6 +128,12 @@ it('validates the exact installed YAML compiler, emits modular runnable source, 
       status: 'refused',
     });
     expect(existsSync(join(empty, 'app.yaml'))).toBe(false);
+    const blocked = join(work, 'blocked');
+    mkdirSync(join(blocked, 'app.yaml'), { recursive: true });
+    expect(scaffoldVictHost({ ...automatic, targetDir: blocked })).toEqual({
+      status: 'conflict', conflicts: ['app.yaml'],
+    });
+    expect(readdirSync(blocked)).toEqual(['app.yaml']);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

@@ -24,12 +24,13 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { compileApplicationPlaybook } from '@victframework/application';
-import { YAML_COMPILER_PACKAGE, yamlPlaybookScaffold } from './yaml-playbook.js';
+import { YAML_COMPILER_PACKAGE, YAML_PLAYBOOK_LOADER, yamlPlaybookScaffold } from './yaml-playbook.js';
 
 export interface ScaffoldVictAppOptions {
   /** The directory to scaffold into (created when missing). */
@@ -97,8 +98,8 @@ export interface ScaffoldVictHostOptions extends ScaffoldVictAppOptions {
   readonly hostLane: string;
   /** A closed, versioned portable playbook request, not source code. */
   readonly playbook?: unknown;
-  /** The existing TS output remains default unless a qualified YAML playbook is requested. */
-  readonly declaration?: 'yaml';
+  /** Override the qualified-new-app default. Existing apps are never migrated. */
+  readonly declaration?: 'yaml' | 'ts';
 }
 
 /** Discover the concrete supported host separately from playbook discovery. */
@@ -113,6 +114,8 @@ export const SCAFFOLD_HOST_CATALOG = Object.freeze({
       platformPackages: REQUIRED_PLATFORM_PACKAGES,
       declarationFormats: Object.freeze(['ts', 'yaml']),
       yamlRequiresPlaybook: true,
+      defaultDeclaration: 'yaml-for-new-qualified-playbook',
+      explicitTypeScript: '--declaration ts',
       yamlCompilerPackage: YAML_COMPILER_PACKAGE,
     }),
   ]),
@@ -148,6 +151,7 @@ export function scaffoldVictHost(options: ScaffoldVictHostOptions): ScaffoldVict
   }
   if (
     options.declaration !== undefined &&
+    options.declaration !== 'ts' &&
     (options.declaration !== 'yaml' || options.playbook === undefined)
   )
     return { status: 'refused', reason: 'UNSUPPORTED_DECLARATION_REQUEST' };
@@ -162,18 +166,50 @@ export function scaffoldVictHost(options: ScaffoldVictHostOptions): ScaffoldVict
   if (options.appName !== expanded.application.name) {
     return { status: 'refused', reason: 'PLAYBOOK_APP_NAME_MISMATCH' };
   }
-  if (options.declaration === 'yaml') {
-    if (!Object.hasOwn(options.platformDependencies, YAML_COMPILER_PACKAGE))
-      return { status: 'refused', reason: 'YAML_COMPILER_NOT_PINNED' };
-    let yaml: ReturnType<typeof yamlPlaybookScaffold>;
-    try {
-      yaml = yamlPlaybookScaffold(expanded);
-    } catch {
-      return { status: 'refused', reason: 'PLAYBOOK_YAML_COMPILATION_FAILED' };
-    }
-    return scaffold(options, yaml.definition, yaml.additional);
+  const hasYamlCompiler = Object.hasOwn(options.platformDependencies, YAML_COMPILER_PACKAGE);
+  if (options.declaration === 'yaml' && !hasYamlCompiler)
+    return { status: 'refused', reason: 'YAML_COMPILER_NOT_PINNED' };
+  const automatic =
+    options.declaration === undefined && hasYamlCompiler
+      ? inspectDefaultFormat(options.targetDir)
+      : 'ts';
+  if (automatic === 'manifest-conflict') return { status: 'conflict', conflicts: ['app.yaml'] };
+  const useYaml = options.declaration === 'yaml' || automatic === 'yaml';
+  if (!useYaml) return scaffold(options, renderPlaybookDefinition(expanded.declarationJson));
+  let yaml: ReturnType<typeof yamlPlaybookScaffold>;
+  try {
+    yaml = yamlPlaybookScaffold(expanded);
+  } catch {
+    return { status: 'refused', reason: 'PLAYBOOK_YAML_COMPILATION_FAILED' };
   }
-  return scaffold(options, renderPlaybookDefinition(expanded.declarationJson));
+  return scaffold(options, yaml.definition, yaml.additional);
+}
+
+/** Only a new folder or already-YAML app can take the automatic format. */
+function inspectDefaultFormat(targetDir: string): 'ts' | 'yaml' | 'manifest-conflict' {
+  if (!isAbsolute(targetDir)) return 'ts';
+  const target = resolve(targetDir);
+  if (checkPathSafety(target) !== undefined) return 'ts';
+  try {
+    const stat = lstatSync(target, { throwIfNoEntry: false });
+    if (!stat || readdirSync(target).length === 0) return 'yaml';
+    // A manifest alone might belong to another tool. Only recognize an
+    // existing generated YAML host if its checked loader is exact as well.
+    const manifest = lstatSync(join(target, 'app.yaml'), { throwIfNoEntry: false });
+    if (!manifest) return 'ts';
+    if (!manifest.isFile() || manifest.isSymbolicLink()) return 'manifest-conflict';
+    const loader = join(target, 'src/lib/application/definition.ts');
+    if (checkPathSafety(dirname(loader)) !== undefined) return 'ts';
+    const existing = lstatSync(loader, { throwIfNoEntry: false });
+    return existing?.isFile() === true &&
+      !existing.isSymbolicLink() &&
+      existing.size === Buffer.byteLength(YAML_PLAYBOOK_LOADER) &&
+      readFileSync(loader, 'utf8') === YAML_PLAYBOOK_LOADER
+      ? 'yaml'
+      : 'ts';
+  } catch {
+    return 'ts';
+  }
 }
 
 /** The byte-stable portable declaration is literal data in the author-owned seam. */

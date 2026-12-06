@@ -128,8 +128,6 @@ try {
       'sveltekit-sqlite@1',
       '--playbook',
       requestFile,
-      '--declaration',
-      'yaml',
       '--json',
     );
     assert.equal(result.status, 'created', JSON.stringify(result));

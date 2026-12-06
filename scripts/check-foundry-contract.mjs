@@ -131,13 +131,11 @@ try {
     'sveltekit-sqlite@1',
     '--playbook',
     request,
-    '--declaration',
-    'yaml',
     '--json',
   ]);
   assert.equal(built.status, 'created');
   const manifest = parse(readFileSync(join(stagedApp, 'app.yaml'), 'utf8'));
-  assert.ok(manifest.modules.length >= 2);
+  assert.ok(manifest.modules.length >= 2, 'Qualified new apps must default to modular YAML');
   const generated = composite.checked(stagedApp, {});
   assert.ok(
     generated.candidate.declaration.routes.some((entry) => entry.path === '/' + brief.route),
