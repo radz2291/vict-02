@@ -1,6 +1,6 @@
 # CF03 Stage 02 — Native application binding
 
-**Status:** candidate pending independent verification. The [handoff](../handoff/CF03-STAGE-02-HANDOFF.md) defines scope and stop criteria.
+**Status:** [independently verified and closed](CF03-STAGE-02-CLOSURE.md) for the local native-binding scope. The [handoff](../handoff/CF03-STAGE-02-HANDOFF.md) defines scope and stop criteria.
 
 ## One binding, two ordinary paths
 
