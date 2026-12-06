@@ -126,3 +126,15 @@ export {
   compileApplicationPlaybook,
 } from './playbooks.js';
 export type { PlaybookResult } from './playbooks.js';
+export {
+  projectAppInspector,
+  inspectAppAttempt,
+  type AppInspectorModel,
+  type AppInspectorEntity,
+  type AppInspectorSourceCapture,
+  type AppInspectorSourceSpan,
+  type AppInspectorInstalledCapture,
+  type AppInspectorAttemptLookupResult,
+  type AppInspectorAttemptRequest,
+  type AppInspectorScopedReceipt,
+} from './app-inspector.js';

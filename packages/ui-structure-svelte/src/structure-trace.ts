@@ -13,7 +13,7 @@ export type StructureTraceContext={
 };
 export function connectionGroup(edges:readonly Edge[],id:string):Edge[]{
  const selected=edges.find(edge=>edge.id===id);if(!selected)return [];
- const fields=(edge:Edge)=>JSON.stringify([edge.source,edge.target,edge.data?.role,edge.data?.description,edge.data?.owner,edge.data?.origin]);
+ const fields=(edge:Edge)=>JSON.stringify([edge.source,edge.target,edge.data?.role,edge.data?.portLabel,edge.data?.description,edge.data?.owner,edge.data?.origin]);
  const key=fields(selected);return edges.filter(edge=>fields(edge)===key);
 }
 export function portConnections(edges:readonly Edge[],node:string,port:string):Edge[]{

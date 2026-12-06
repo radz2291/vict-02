@@ -1,5 +1,7 @@
 /** Optional canonical UI-source explorer. No execution or persistence authority. */
 export { default as StructureExplorer } from './StructureView.svelte';
+export { default as PreprojectedStructureExplorer } from './PreprojectedStructureExplorer.svelte';
+export type { PreprojectedStructureProps } from './preprojected-structure.js';
 export { default as StructureSourceNode } from './StructuredSourceNode.svelte';
 export { default as StructureRelationEdge } from './StructureEdge.svelte';
 export * from './structure.js';

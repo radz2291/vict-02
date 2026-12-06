@@ -47,7 +47,17 @@ export function connectionKind(edge: Edge<StructureEdgeData>): ConnectionKind {
       : 'reference';
 }
 export function relationLabel(edge: Edge<StructureEdgeData>): string {
-  return edge.data?.role ? relationLabels[edge.data.role] : String(edge.label ?? 'Reference');
+  return edge.data?.role
+    ? relationLabels[edge.data.role]
+    : (edge.data?.portLabel ?? String(edge.label ?? 'Reference'));
+}
+function connectionPort(edge: Edge<StructureEdgeData>): string {
+  return (
+    edge.data?.role ??
+    (edge.data?.portLabel
+      ? `label-${encodeURIComponent(edge.data.portLabel)}`
+      : connectionKind(edge))
+  );
 }
 export type StructurePort = {
   id: string;
@@ -65,7 +75,7 @@ export function structurePorts(graph: StructureGraph, nodeId: string): Structure
       meta = connectionKinds[kind];
     for (const side of ['in', 'out'] as const) {
       if ((side === 'out' ? edge.source : edge.target) !== nodeId) continue;
-      const id = `${side}-${edge.data?.role ?? kind}`,
+      const id = `${side}-${connectionPort(edge)}`,
         port = ports.get(id);
       if (port) port.count++;
       else
@@ -81,6 +91,7 @@ export function structureConnectionEdges(graph: StructureGraph): StructureGraph[
       edge.source,
       edge.target,
       edge.data?.role,
+      edge.data?.portLabel,
       edge.data?.description,
       edge.data?.owner,
       edge.data?.origin,
@@ -96,8 +107,8 @@ export function structureConnectionEdges(graph: StructureGraph): StructureGraph[
     const name = relationLabel(edge);
     return {
       ...edge,
-      sourceHandle: `out-${edge.data?.role ?? kind}`,
-      targetHandle: `in-${edge.data?.role ?? kind}`,
+      sourceHandle: `out-${connectionPort(edge)}`,
+      targetHandle: `in-${connectionPort(edge)}`,
       focusable: group[0]?.id === edge.id,
       selectable: group[0]?.id === edge.id,
       label:
@@ -163,31 +174,33 @@ export function groupStructureRelationships(
   return [...groups.values()];
 }
 
-const relationMeanings:Record<RelationRole,string>={
- contains:'The source directly contains the destination in the declared structure.',
- value:'The source supplies a value read by the destination.',
- updates:'The source declares an update to the destination state.',
- payload:'The source supplies part of the destination action or navigation input.',
- fallback:'The source supplies a declared fallback value or content for the destination.',
- items:'The source supplies the collection used by the destination repeat.',
- key:'The source contributes to the identity of repeated items.',
- condition:'The source controls when the destination applies.',
- branch:'The destination belongs to a conditional branch of the source.',
- otherwise:'The destination is fallback branch content of the source.',
- template:'The destination is the source repeat template, not an individual runtime row.',
- uses:'The source uses the destination component definition or library entry.',
- defines:'The source definition declares the destination root.',
- slot:'The destination is slot content owned by the source.',
- invokes:'The source declares a request to invoke the destination action.',
- navigates:'The source declares navigation to the destination route.',
- styles:'The source contributes declared styling to the destination.',
- pending:'The host maps the source action pending state to the destination state.',
- error:'The host maps the source action error to the destination state.',
- result:'The host maps the source action result to the destination state.',
- success:'The host maps the source action success to the destination state.',
- overlay:'The source is the logical overlay target of the destination.',
- emits:'The source component declares the destination output.',
+const relationMeanings: Record<RelationRole, string> = {
+  contains: 'The source directly contains the destination in the declared structure.',
+  value: 'The source supplies a value read by the destination.',
+  updates: 'The source declares an update to the destination state.',
+  payload: 'The source supplies part of the destination action or navigation input.',
+  fallback: 'The source supplies a declared fallback value or content for the destination.',
+  items: 'The source supplies the collection used by the destination repeat.',
+  key: 'The source contributes to the identity of repeated items.',
+  condition: 'The source controls when the destination applies.',
+  branch: 'The destination belongs to a conditional branch of the source.',
+  otherwise: 'The destination is fallback branch content of the source.',
+  template: 'The destination is the source repeat template, not an individual runtime row.',
+  uses: 'The source uses the destination component definition or library entry.',
+  defines: 'The source definition declares the destination root.',
+  slot: 'The destination is slot content owned by the source.',
+  invokes: 'The source declares a request to invoke the destination action.',
+  navigates: 'The source declares navigation to the destination route.',
+  styles: 'The source contributes declared styling to the destination.',
+  pending: 'The host maps the source action pending state to the destination state.',
+  error: 'The host maps the source action error to the destination state.',
+  result: 'The host maps the source action result to the destination state.',
+  success: 'The host maps the source action success to the destination state.',
+  overlay: 'The source is the logical overlay target of the destination.',
+  emits: 'The source component declares the destination output.',
 };
-export function relationMeaning(edge:Edge<StructureEdgeData>):string {
- return edge.data?.role?relationMeanings[edge.data.role]:'A declared relationship between the source and destination.';
+export function relationMeaning(edge: Edge<StructureEdgeData>): string {
+  return edge.data?.role
+    ? relationMeanings[edge.data.role]
+    : 'A declared relationship between the source and destination.';
 }

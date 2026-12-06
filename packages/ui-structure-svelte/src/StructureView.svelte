@@ -12,26 +12,34 @@
   import './styles.css';
   import type { UiDocument, UiExtensionDescriptor } from '@victframework/ui';
   import { type InsertRecipe } from '@victframework/ui-editor';
-  import { projectStructure, filterStructure, connectedSelectionStructure, compactStructure, structureNodePresentation, structureFacts, structureId, parseStructureId, structureMove, type StructureNodeData, type StructureEditRequest, type StructureHandoff, type StructureContext } from './structure.js';
+  import { projectStructure, filterStructure, connectedSelectionStructure, compactStructure, structureNodePresentation, structureFacts, structureId, parseStructureId, structureMove, type StructureGraph, type StructureNodeData, type StructureEditRequest, type StructureHandoff, type StructureContext } from './structure.js';
   import { Menubar } from '@victframework/ui-svelte/catalog/menubar';
   import WorkspaceMenu from './WorkspaceMenu.svelte';
   import WorkspaceSubmenu from './WorkspaceSubmenu.svelte';
   import WorkspaceToolIcon from './WorkspaceToolIcon.svelte';
   import {structureMatches} from './structure.js';
+  import {filterPreprojectedStructure} from './preprojected-structure.js';
   import {retainStructurePositions} from './structure-placement.js';
   import type { WorkspaceCommand } from './contracts.js';
 
-  let { document, context={}, selection, onSelectionIntent, revision, selectedNodeId, focusSelection, blocked = false, active = true, presentation = 'workspace', descriptors = [], recipes = [], onSelect, onDeselect, onMove, onNotice, onNavigate, onDismiss, onInspect, onCloseInspect, onInspectSelection, inspectionExpanded = false, inspectionSelection, inspectionLabel='Inspect', objectCommands }: {
+  let { document, preprojected, context={}, selection, onSelectionIntent, revision, selectedNodeId, focusSelection, blocked = false, active = true, presentation = 'workspace', descriptors = [], recipes = [], onSelect, onDeselect, onMove, onNotice=()=>{}, onNavigate, onDismiss, onInspect, onCloseInspect, onInspectSelection, inspectionExpanded = false, inspectionSelection, inspectionLabel='Inspect', objectCommands }: {
     selection?:WorkspaceSelection;onSelectionIntent?:(items:readonly WorkspaceItem[],operation:SelectionOperation)=>void;
-    document: UiDocument; context?:StructureContext; revision: string; selectedNodeId?: string; focusSelection?:string; blocked?: boolean; active?: boolean;
+    context?:StructureContext; revision: string; selectedNodeId?: string; focusSelection?:string; blocked?: boolean; active?: boolean;
     descriptors?: readonly UiExtensionDescriptor[]; recipes?: readonly InsertRecipe[];
-    onSelect: (occurrence: string) => void; onMove: (request: StructureEditRequest) => boolean;
     onDeselect?: () => void;
     presentation?: 'workspace' | 'drawer'; onDismiss?: () => void;
-    onNotice: (message: string) => void; onNavigate?: (request: StructureHandoff) => void;
+    onNavigate?: (request: StructureHandoff) => void;
     onInspect?: (id?:string, page?:'properties'|'relationships') => void; onCloseInspect?: () => void; onInspectSelection?: (id:string) => void; inspectionExpanded?:boolean; inspectionSelection?:string; inspectionLabel?:string;
     objectCommands?: (occurrence:string) => WorkspaceCommand[];
-  } = $props();
+  } & (
+    | {document: UiDocument; preprojected?: never; onSelect: (occurrence: string) => void; onMove: (request: StructureEditRequest) => boolean; onNotice: (message: string) => void}
+    | {document?: never; preprojected: {graph:StructureGraph; id:string; focusRequest?:{item:WorkspaceItem}}; onSelect?: never; onMove?: never; onNotice?: never}
+  ) = $props();
+  const documentId = $derived(document?.id ?? preprojected?.id ?? '');
+  const editableSource = $derived(!!document && !preprojected);
+  function present(data:StructureNodeData){
+    return document && !preprojected ? structureNodePresentation(document,data,context) : data;
+  }
   let nodes = $state<Node<StructureNodeData>[]>([]);
   let edges = $state<Edge[]>([]);
   let localSelection=$state<WorkspaceSelection>({documentId:'',items:[]});
@@ -94,7 +102,7 @@
   let expandedGroups = $state<Set<string>>(new Set());
   let graphSelection:string|undefined;
   $effect(()=>{
-    const focus=focusSelection;void document.id;
+    const focus=focusSelection;void documentId;
     if(focus)untrack(()=>{connectionFocus=focus;selectionFocus=[];openAncestorPath(focus);});
   });
   let collapsed = $state<Set<string>>(new Set());
@@ -118,9 +126,9 @@
   let structureElement = $state<HTMLElement>();
   $effect(()=>{const element=structureElement;if(!element)return;const inspect=(event:MouseEvent)=>{if(!blocked&&event.target instanceof Element&&event.target.closest('.svelte-flow__edge,.svelte-flow__node')&&!event.target.closest('.port-control'))onInspect?.();};element.addEventListener('dblclick',inspect);return()=>element.removeEventListener('dblclick',inspect);});
   const fittedDocuments = new Set<string>();
-  const graph = $derived(projectStructure(document,{descriptors,...context}));
+  const graph = $derived(preprojected?.graph ?? (document ? projectStructure(document,{descriptors,...context}) : {nodes:[],edges:[]}));
   $effect(()=>{if(!selection && inspectionSelection && graph.nodes.some(node=>node.id===inspectionSelection))inspectedId=inspectionSelection;});
-  const compactGraph = $derived(compactStructure(graph, document));
+  const compactGraph = $derived(document && !preprojected ? compactStructure(graph, document) : graph);
   const groupGraph = $derived(showTextNodes || searching ? graph : compactGraph);
   const inspected = $derived(graph.nodes.find(node => node.id === inspectedId));
   // Source edits are single-object commands. Aggregate inspection preserves the
@@ -129,13 +137,16 @@
   const inheritedObjectCommands=$derived(objectTarget?.data.occurrence&&objectCommands?objectCommands(objectTarget.data.occurrence).filter(command=>!['inspect','locate','edit'].includes(command.id??'')):[]);
   const framingIds=$derived([...new Set(chosenItems.flatMap(item=>item.kind==='node'?[item.id]:edges.filter(edge=>edge.id===item.id).flatMap(edge=>[edge.source,edge.target])).filter(id=>nodes.some(node=>node.id===id)))]);
   const related = $derived(graph.edges.filter(edge => (edge.source === inspectedId || edge.target === inspectedId) && edge.data?.kind !== 'containment'));
-  const facts = $derived(inspected ? structureFacts(document, inspected, {descriptors,...context}) : []);
-  const filtered = $derived(filterStructure(graph, { search, focusId: focusedId, collapsed, bindings: showBindings, definitions: showDefinitions, inventory }));
-  const scopeId = $derived(connectionFocus ?? structureId(document.id,'node',selectedNodeId ?? document.root));
-  const scopeIds=$derived(selectionFocus.length?selectionFocus:[scopeId]);
+  const facts = $derived(inspected && document && !preprojected ? structureFacts(document, inspected, {descriptors,...context}) : []);
+  const filtered = $derived(preprojected
+    ? filterPreprojectedStructure(graph, search, collapsed)
+    : filterStructure(graph, { search, focusId: focusedId, collapsed, bindings: showBindings, definitions: showDefinitions, inventory }));
+  const defaultScope = $derived(document && !preprojected ? structureId(documentId,'node',selectedNodeId ?? document.root) : graph.nodes[0]?.id);
+  const scopeId = $derived(!preprojected || graph.nodes.some(node=>node.id===connectionFocus) ? connectionFocus ?? defaultScope : defaultScope);
+  const scopeIds=$derived(selectionFocus.length?selectionFocus:scopeId?[scopeId]:[]);
   const scopeNode = $derived(graph.nodes.find(node=>node.id===scopeIds[0]));
-  const scopeLabel = $derived(selectionFocus.length>1?`${selectionFocus.length} objects`:scopeNode ? structureNodePresentation(document,scopeNode.data,context).fullLabel : 'Screen');
-  const visibleGraph = $derived(showTextNodes || searching ? filtered : compactStructure(filtered, document));
+  const scopeLabel = $derived(selectionFocus.length>1?`${selectionFocus.length} objects`:scopeNode ? (present(scopeNode.data).fullLabel ?? scopeNode.data.label) : 'Screen');
+  const visibleGraph = $derived(showTextNodes || searching || !document || preprojected ? filtered : compactStructure(filtered, document));
   // Keep the explicit focus visible even if its category is currently hidden.
   const eligibleGraph=$derived({...visibleGraph,nodes:[...visibleGraph.nodes,...graph.nodes.filter(node=>scopeIds.includes(node.id)&&!visibleGraph.nodes.some(visible=>visible.id===node.id))]});
   const directConnections=$derived(connectedSelectionStructure(eligibleGraph,scopeIds,{limit:Infinity,expanded:expandedGroups}));
@@ -147,7 +158,7 @@
   const availableItems = $derived(graphView==='connections' && !searching ? availableConnections : graph.nodes.length);
   const searchMatches=$derived(graph.nodes.filter(node=>structureMatches(node,search)).length);
   const selectionOutside=$derived(chosenItems.some(item=>item.kind==='node'?!nodes.some(node=>node.id===item.id):!edges.some(edge=>edge.id===item.id)));
-  const toolbarStatus=$derived(searching?`Search · ${searchMatches} ${searchMatches===1?'match':'matches'} · ${nodes.length} shown`:`${graphView==='connections'?scopeLabel:'Hierarchy'} · ${nodes.length<availableItems && graphView==='connections'?`${nodes.length} of ${availableItems}`:nodes.length} shown`);
+  const toolbarStatus=$derived(searching?`Search · ${searchMatches} ${searchMatches===1?'match':'matches'} · ${nodes.length} shown`:`${graphView==='connections'?scopeLabel:preprojected?'Application structure':'Hierarchy'} · ${nodes.length<availableItems && graphView==='connections'?`${nodes.length} of ${availableItems}`:nodes.length} shown`);
   const canvasStatus=$derived(toolbarStatus+(chosenItems.length?` · ${chosenItems.length} selected${selectionOutside?' (outside view)':''}`:''));
   const rawConnections = $derived(graph.edges.some(edge=>scopeIds.includes(edge.source) || scopeIds.includes(edge.target)));
   $effect(()=>{void scopeIds;showOtherUsers=false;connectionLimit=25;expandedGroups=new Set();});
@@ -164,7 +175,7 @@
     presentations.set(layoutDocument, { viewport: { ...viewport }, positions: new Map([...knownPositions,...nodes.map(node => [node.id, { ...node.position }] as const)]), collapsed: new Set(collapsed), inspectedId, connectionFocus, direction, search, focusedId, bindings: showBindings, definitions: showDefinitions, inventory, text: showTextNodes, inspection: inspectionOpen && !utilityOpen, page: 'properties' });
   }
   $effect(() => {
-    const id = document.id;
+    const id = documentId;
     if (id === untrack(() => layoutDocument)) return;
     if(!selection)localSelection={documentId:id,items:[]};
     hoveredEdges=[];focusedEdges=[];
@@ -173,16 +184,17 @@
     const saved = presentations.get(id);
     knownPositions=new Map(saved?.positions);arrangedKey=saved?`${id}|${saved.direction}|${layoutVersion}`:'';
     viewport = saved?.viewport ?? { x: 24, y: 24, zoom: .85 };
-    collapsed = saved?.collapsed ?? new Set(graph.nodes.filter(node => node.data.occurrence && (node.data.childCount ?? 0) > (presentation === 'drawer' ? 1 : 3) && node.data.sourceId !== document.root).map(node => node.id));
-    inspectedId = saved?.inspectedId ?? (selectedNodeId ? structureId(id, 'node', selectedNodeId) : structureId(id, 'node', document.root));
+    collapsed = saved?.collapsed ?? new Set(preprojected ? [] : graph.nodes.filter(node => node.data.occurrence && (node.data.childCount ?? 0) > (presentation === 'drawer' ? 1 : 3) && node.data.sourceId !== document?.root).map(node => node.id));
+    inspectedId = saved?.inspectedId ?? (preprojected ? undefined : defaultScope);
     selectionFocus=[];
-    connectionFocus=focusSelection ?? saved?.connectionFocus ?? structureId(id,'node',selectedNodeId ?? document.root);
+    if(preprojected)graphView='hierarchy';
+    connectionFocus=focusSelection ?? saved?.connectionFocus ?? defaultScope;
     direction = saved?.direction ?? 'RIGHT'; search = saved?.search ?? ''; focusedId = saved?.focusedId;
     inventory=saved?.inventory??false;showBindings = saved?.bindings ?? true; showDefinitions = saved?.definitions ?? false; allowMoves = false;
     showTextNodes = saved?.text ?? false; inspectionOpen = saved?.inspection ?? false; inspectionPage = saved?.page ?? 'properties';
     untrack(()=>openAncestorPath(connectionFocus));
   });
-  const canonicalSelection=$derived(selectedNodeId?structureId(document.id,'node',selectedNodeId):undefined);
+  const canonicalSelection=$derived(selectedNodeId?structureId(documentId,'node',selectedNodeId):undefined);
   $effect(() => {
     const selectedId=canonicalSelection;
     if(selection||!selectedId)return;
@@ -212,20 +224,20 @@
     void revision;
     const currentGraph = projected;
     const orientation = direction;
-    const editable = allowMoves && !blocked;
+    const editable = editableSource && allowMoves && !blocked;
     const previous = untrack(() => new Map(nodes.map(node => [node.id, node])));
     for(const node of previous.values())knownPositions.set(node.id,{...node.position});
-    const remembered = untrack(() => presentations.get(document.id)?.positions);
+    const remembered = untrack(() => presentations.get(documentId)?.positions);
     nodes = currentGraph.nodes.map(node => {
       const old = previous.get(node.id);
-      const source = node.data.sourceId && document.nodes[node.data.sourceId];
+      const source = node.data.sourceId && document?.nodes[node.data.sourceId];
       const target = !!node.data.occurrence && !!source && ((source.kind === 'element' && ['main', 'section', 'div', 'article', 'aside', 'header', 'footer', 'nav', 'form', 'fieldset', 'ul', 'ol', 'li'].includes(source.tag)) || (source.kind === 'component' && (descriptors.find(entry => entry.id === source.definitionId)?.slots?.length ?? 0) === 1));
       return { ...node, position: old?.position ?? knownPositions.get(node.id) ?? remembered?.get(node.id) ?? node.position, measured: old?.measured, selectable:false,selected:untrack(()=>chosenItems.some(item=>item.kind==='node'&&item.id===node.id)),
-        data: { ...structureNodePresentation(document, node.data, context), ports:structurePorts(currentGraph,node.id), direction: orientation, moveSource: editable && !!node.data.occurrence && node.data.sourceId !== document.root, moveTarget: editable && target,
+        type: 'source', data: { ...present(node.data), ports:structurePorts(currentGraph,node.id), direction: orientation, moveSource: editable && !!node.data.occurrence && node.data.sourceId !== document?.root, moveTarget: editable && target,
           collapsed: groupClosed(node.id), onToggleGroup: groupGraph.edges.some(edge => edge.source === node.id && edge.data?.kind === 'containment') ? () => collapse(node.id) : undefined } };
     });
     const oldEdges=untrack(()=>new Map(edges.map(edge=>[edge.id,edge])));
-    edges=structureConnectionEdges(currentGraph).map(edge=>({...edge,selectable:false,selected:untrack(()=>chosenItems.some(item=>item.kind==='edge'&&item.id===edge.id)),data:{...edge.data,route:oldEdges.get(edge.id)?.data?.route}}));
+    edges=structureConnectionEdges(currentGraph).map(edge=>({...edge,type:'routed',selectable:false,selected:untrack(()=>chosenItems.some(item=>item.kind==='edge'&&item.id===edge.id)),data:{...edge.data,route:oldEdges.get(edge.id)?.data?.route}}));
   });
   const measuredSignature = $derived(nodes.map(node => `${node.id}:${node.measured?.width ?? 0}:${node.measured?.height ?? 0}`).join('|'));
   $effect(() => {
@@ -235,9 +247,9 @@
     const currentNodes = untrack(() => nodes.map(node => ({ ...node, data: { ...node.data } })));
     const currentEdges = untrack(() => [...edges]);
     const orientation = direction;
-    const key=`${document.id}|${orientation}|${layoutVersion}`;
+    const key=`${documentId}|${orientation}|${layoutVersion}`;
     const rearrange=key!==arrangedKey;
-    layoutError=false;layoutStatus = 'Arranging source…';
+    layoutError=false;layoutStatus = preprojected ? 'Arranging structure…' : 'Arranging source…';
     void layoutGraph(currentNodes, currentEdges, { engine: 'elk', direction: orientation }).then(result => {
       if (!fence.current(ticket)) return;
       const placed=rearrange?result.nodes:retainStructurePositions(result.nodes,knownPositions,orientation);
@@ -255,14 +267,40 @@
   });
   onDestroy(() => { remember(); fence.cancel(); });
   $effect(() => {
-    if (presentation !== 'drawer' || !active || layoutStatus || !nodes.length || nodes.some(node => !node.measured?.width) || fittedDocuments.has(document.id)) return;
-    fittedDocuments.add(document.id); locate();
+    if ((!preprojected && presentation !== 'drawer') || !active || layoutStatus || !nodes.length || nodes.some(node => !node.measured?.width) || fittedDocuments.has(documentId)) return;
+    fittedDocuments.add(documentId); locate();
   });
   let framedConnections='';
   $effect(()=>{
     if(!active || searching || graphView!=='connections' || layoutStatus || !nodes.length || nodes.some(node=>!node.measured?.width))return;
-    const key=`${document.id}|${scopeIds.join('|')}`;
+    const key=`${documentId}|${scopeIds.join('|')}`;
     if(key!==framedConnections){framedConnections=key;locate(selectionFocus);}
+  });
+  let pendingExternalFocus = $state<string[]>([]);
+  let previousFocusRequest: {item:WorkspaceItem} | undefined;
+  $effect(() => {
+    const request = preprojected?.focusRequest;
+    if (request === previousFocusRequest) return;
+    previousFocusRequest = request;
+    pendingExternalFocus = [];
+    if (!request) return;
+    untrack(() => {
+      const item = request.item;
+      const ids = item.kind === 'node' ? [item.id] : graph.edges.filter(edge=>edge.id===item.id).flatMap(edge=>[edge.source,edge.target]);
+      const present = [...new Set(ids)].filter(id=>graph.nodes.some(node=>node.id===id));
+      if (!present.length) return;
+      if (present.some(id=>!nodes.some(node=>node.id===id))) {
+        search=''; focusedId=undefined; graphView='hierarchy';
+        for (const id of present) openAncestorPath(id);
+      }
+      pendingExternalFocus = present;
+    });
+  });
+  $effect(() => {
+    const ids = pendingExternalFocus;
+    if (!active || layoutStatus || !ids.length || ids.some(id=>!nodes.some(node=>node.id===id && node.measured?.width && node.measured?.height))) return;
+    pendingExternalFocus = [];
+    locate(ids);
   });
   function locate(ids: string[] = []) { navigationIds = ids; navigationRequest = {}; }
   function select(node: Node<StructureNodeData>,event:{ctrlKey?:boolean;metaKey?:boolean}={}) {
@@ -270,7 +308,7 @@
     inspectedId = node.id;
     requestSelection([{kind:'node',id:node.id,...(node.data.occurrence?{occurrence:node.data.occurrence}:{})}],selectionOperation(event));
     if(!selection)onInspectSelection?.(node.id);
-    if(!selection && node.data.occurrence){graphSelection=node.id;onSelect(node.data.occurrence);}
+    if(editableSource && !selection && node.data.occurrence){graphSelection=node.id;onSelect?.(node.data.occurrence);}
   }
   async function reveal(node: Node<StructureNodeData>) {
     if (blocked) { onNotice('Apply or cancel your draft before changing selection.'); return; }
@@ -278,7 +316,7 @@
     const next=new Set(collapsed);let current=node.id;const seen=new Set<string>();
     while(!seen.has(current)){seen.add(current);const parent=graph.edges.find(edge=>edge.data?.kind==='containment'&&edge.target===current)?.source;if(!parent)break;next.delete(parent);current=parent;}collapsed=next;
     if (node.data.kind !== 'node') { showBindings = true; showDefinitions = true; }
-    else if (document.nodes[node.data.sourceId ?? '']?.kind === 'text') showTextNodes = true;
+    else if (document?.nodes[node.data.sourceId ?? '']?.kind === 'text') showTextNodes = true;
     if (node.data.definitionSource) showDefinitions=true;
     select(node); await tick(); locate([node.id]);
   }
@@ -301,7 +339,7 @@
     inspectionReturn=active instanceof HTMLElement&&!active.closest('[role="menu"]')?active:
       structureElement?.querySelector<HTMLElement>('[role="menubar"] > button[aria-expanded="true"]')??searchInput;
     if (onInspect && (page === 'properties' || page === 'relationships')) { onInspect(objectTarget?.id,page); return; }
-    allowMoves = page === 'move'; inspectionPage = page; inspectionOpen = true;
+    allowMoves = editableSource && page === 'move'; inspectionPage = page; inspectionOpen = true;
   }
   function deselect() {
     clearTrace();
@@ -334,26 +372,27 @@
     if (inspectionOpen) closeInspection(); else if (inspectedId || !onDismiss) deselect(); else onDismiss();
   }
   function beginMove() {
-    moveSource = inspected?.data.occurrence && inspected.data.sourceId !== document.root ? inspected.id : '';
+    if(!editableSource)return;
+    moveSource = inspected?.data.occurrence && inspected.data.sourceId !== document?.root ? inspected.id : '';
     moveTarget = ''; openInspection('move');
   }
   function commitMove(request: StructureEditRequest) {
-    if (onMove(request)) { closeInspection();onInspect?.(inspectedId,'properties'); }
+    if (editableSource && onMove?.(request)) { closeInspection();onInspect?.(inspectedId,'properties'); }
   }
   function escape(event: KeyboardEvent) {
     if (!active || event.defaultPrevented || event.key !== 'Escape' || activeMenu) return;
-    if (presentation === 'drawer' && (!(event.target instanceof Element) || !structureElement?.contains(event.target))) return;
+    if ((preprojected || presentation === 'drawer') && (!(event.target instanceof Element) || !structureElement?.contains(event.target))) return;
     if (inspectionOpen) { event.preventDefault(); closeInspection(); }
     else if (focusedId || search) { event.preventDefault(); search = ''; focusedId = undefined; }
     else if (onDismiss) { event.preventDefault(); onDismiss(); }
   }
   function connect(connection: Connection) {
     const start = connectionStart; connectionStart = undefined;
-    if (!allowMoves || !start || connection.sourceHandle!=='content' || connection.targetHandle!=='container') return;
+    if (!editableSource || !allowMoves || !start || connection.sourceHandle!=='content' || connection.targetHandle!=='container') return;
     commitMove({ ...start, source: connection.source, target: connection.target });
   }
   function valid(connection: Connection | Edge): boolean {
-    return allowMoves && !blocked && connection.sourceHandle==='content' && connection.targetHandle==='container' && structureMove(document, revision, { documentId: document.id, revision, source: connection.source, target: connection.target }, false, descriptors, recipes).ok;
+    return editableSource && !!document && allowMoves && !blocked && connection.sourceHandle==='content' && connection.targetHandle==='container' && structureMove(document, revision, { documentId: documentId, revision, source: connection.source, target: connection.target }, false, descriptors, recipes).ok;
   }
   function groupClosed(id:string) {return collapsed.has(id) || (graphView==='connections' && !searching && !scopeIds.includes(id) && !expandedGroups.has(id));}
   function collapse(id: string) {
@@ -362,21 +401,21 @@
     collapsed = next;expandedGroups=expanded;
   }
   function navigate(destination: StructureHandoff['destination']) {
-    if (!inspected || blocked) return;
+    if (!editableSource || !inspected || blocked) return;
     onNavigate?.({ destination, sourceId: inspected.data.sourceId, occurrence: inspected.data.occurrence, key: parseStructureId(inspected.id)?.[2] });
   }
-  const moveSources = $derived(graph.nodes.filter(node => node.data.occurrence && node.data.sourceId !== document.root));
+  const moveSources = $derived(graph.nodes.filter(node => node.data.occurrence && node.data.sourceId !== document?.root));
   const targetOptions = $derived(graph.nodes.filter(node => !!moveSource && valid({ source: moveSource, target: node.id, sourceHandle: 'content', targetHandle: 'container' })));
 </script>
 <svelte:window onkeydown={escape} onkeydowncapture={graphEscape} />
-<section data-vict-structure class="vict-structure structure-view" class:drawer-presentation={presentation === 'drawer'} class:inspection-open={inspectionOpen && !utilityOpen} aria-label="Source structure" bind:this={structureElement}>
+<section data-vict-structure class="vict-structure structure-view" class:drawer-presentation={presentation === 'drawer'} class:inspection-open={inspectionOpen && !utilityOpen} aria-label={preprojected ? "Application structure" : "Source structure"} bind:this={structureElement}>
   <div class="structure-tools">
     <input type="search" aria-label="Search structure" placeholder="Search structure" bind:this={searchInput} bind:value={search} onkeydown={event=>{if(event.key==='Escape'&&search){event.preventDefault();event.stopPropagation();search='';}}} />
     <Menubar.Root class="workspace-menus" aria-label="Structure menus" bind:value={activeMenu} loop>
       <WorkspaceMenu label="View" value="structure-view" {activeMenu}>
         <Menubar.RadioGroup value={searching?'search':graphView} onValueChange={value=>{graphView=value;search='';focusedId=undefined;}} aria-label="Structure view">
           <Menubar.RadioItem value="connections" closeOnSelect>Focused connections<span aria-hidden="true">{!searching&&graphView==='connections'?'✓':''}</span></Menubar.RadioItem>
-          <Menubar.RadioItem value="hierarchy" closeOnSelect>Whole hierarchy<span aria-hidden="true">{!searching&&graphView==='hierarchy'?'✓':''}</span></Menubar.RadioItem>
+          <Menubar.RadioItem value="hierarchy" closeOnSelect>{preprojected ? "Whole structure" : "Whole hierarchy"}<span aria-hidden="true">{!searching&&graphView==='hierarchy'?'✓':''}</span></Menubar.RadioItem>
         </Menubar.RadioGroup>
         <Menubar.Separator />
         <Menubar.Item disabled={!chosenItems.length || blocked} onSelect={focusChosen}>Explore selection</Menubar.Item>
@@ -384,12 +423,12 @@
         <Menubar.Item onSelect={() => openInspection('find')}>Find source item</Menubar.Item>
         <Menubar.Separator />
         <WorkspaceSubmenu label="Show">
-          <Menubar.CheckboxItem bind:checked={showBindings} closeOnSelect={false}>Dependencies<span aria-hidden="true">{showBindings ? '✓' : ''}</span></Menubar.CheckboxItem>
+          {#if !preprojected}<Menubar.CheckboxItem bind:checked={showBindings} closeOnSelect={false}>Dependencies<span aria-hidden="true">{showBindings ? '✓' : ''}</span></Menubar.CheckboxItem>
           <Menubar.CheckboxItem bind:checked={showDefinitions} closeOnSelect={false}>Definitions and catalog<span aria-hidden="true">{showDefinitions ? '✓' : ''}</span></Menubar.CheckboxItem>
           <Menubar.CheckboxItem bind:checked={showTextNodes} closeOnSelect={false}>Text nodes<span aria-hidden="true">{showTextNodes ? '✓' : ''}</span></Menubar.CheckboxItem>
           <Menubar.Separator />
           <Menubar.CheckboxItem bind:checked={inventory} disabled={graphView!=='hierarchy'||searching} title="Include unused items in hierarchy; visibility filters still apply" closeOnSelect={false}>Include unused items<span aria-hidden="true">{inventory?'✓':''}</span></Menubar.CheckboxItem>
-          <Menubar.Item onSelect={() => { collapsed = new Set(); expandedGroups=new Set(graph.nodes.filter(node=>node.data.childCount).map(node=>node.id)); }}>Expand all groups</Menubar.Item>
+          {/if}<Menubar.Item onSelect={() => { collapsed = new Set(); expandedGroups=new Set(graph.nodes.filter(node=>node.data.childCount).map(node=>node.id)); }}>Expand all groups</Menubar.Item>
         </WorkspaceSubmenu>
         <WorkspaceSubmenu label="Layout">
           <Menubar.RadioGroup bind:value={direction} aria-label="Structure layout direction">
@@ -406,10 +445,10 @@
           <Menubar.Item disabled={blocked} onSelect={() => navigate('design')}>{presentation === 'drawer' ? 'Locate on canvas' : 'Show in Design'}</Menubar.Item>
         {/if}
         {#if objectTarget?.data.childCount}<Menubar.Separator /><Menubar.Item onSelect={() => {if(objectTarget)collapse(objectTarget.id);}}>{groupClosed(objectTarget.id) ? 'Expand group' : 'Collapse group'}</Menubar.Item>{/if}
-        {#if objectTarget?.data.occurrence}
+        {#if editableSource && objectTarget?.data.occurrence}
           <Menubar.Separator />
           {#if onNavigate}<Menubar.Item disabled={blocked} onSelect={() => navigate('inspector')}>Edit on canvas</Menubar.Item>{/if}
-          <Menubar.Item disabled={blocked || objectTarget.data.sourceId === document.root} onSelect={beginMove}>Move inside…</Menubar.Item>
+          <Menubar.Item disabled={blocked || objectTarget.data.sourceId === document?.root} onSelect={beginMove}>Move inside…</Menubar.Item>
           {#each inheritedObjectCommands as command}
             {#if command.separator}<Menubar.Separator />{/if}
             <Menubar.Item disabled={blocked || command.disabled} onSelect={()=>command.run()}>{command.label}</Menubar.Item>
@@ -437,7 +476,7 @@
     <div class="structure-canvas" onfocusin={focusConnection} onfocusout={()=>{focusedEdges=[];}} inert={presentation === 'drawer' && inspectionOpen && !utilityOpen}>
       <p class="structure-count" class:layout-error={layoutError} aria-live="polite" title={`${canvasStatus}. Source declarations, not live execution. Visibility settings apply.${searching?' Search includes hidden text and ancestor paths. Clear search to return to the previous view.':''}${chosenItems.length?` ${chosenSources} distinct node sources.`:''}`}>{canvasStatus}{layoutStatus?` · ${layoutStatus}`:''}</p>
       <FlowCanvas bind:nodes bind:edges bind:viewport {nodeTypes} {edgeTypes} minZoom={.35} maxZoom={2} colorMode="light" showControls={false} showMiniMap={nodes.length > 12}
-        nodesConnectable={allowMoves && !blocked} elementsSelectable={!blocked} deleteKey={null} multiSelectionKey={null} selectionKey={null} autoPanOnNodeFocus={false} isValidConnection={valid}
+        nodesConnectable={editableSource && allowMoves && !blocked} elementsSelectable={!blocked} deleteKey={null} multiSelectionKey={null} selectionKey={null} autoPanOnNodeFocus={false} isValidConnection={valid}
         onnodeclick={({ node,event }) => select(node as Node<StructureNodeData>,event)}
         onkeydown={keyboardSelection}
         onpaneclick={({event})=>{if(!event.ctrlKey&&!event.metaKey)deselect();}}
@@ -446,8 +485,8 @@
         onedgeclick={({edge,event})=>requestSelection(connectionGroup(edges,edge.id).map(item=>({kind:'edge' as const,id:item.id})),selectionOperation(event))}
 
         onnodedragstart={() => fence.cancel()}
-        onconnectstart={() => { connectionStart = { documentId: document.id, revision }; }}
-        onclickconnectstart={() => { connectionStart = { documentId: document.id, revision }; }} onconnect={connect}>
+        onconnectstart={() => { if(editableSource)connectionStart = { documentId, revision }; }}
+        onclickconnectstart={() => { if(editableSource)connectionStart = { documentId, revision }; }} onconnect={connect}>
         <Controls showLock={false} showFitView={false} />
         <FlowNavigation request={navigationRequest} ids={navigationIds} />
       </FlowCanvas>
@@ -458,7 +497,7 @@
     </div>
     {#if inspectionOpen && !utilityOpen}
       <aside class="structure-details" id="structure-inspection" aria-label="Structure inspection">
-        <div class="inspection-heading"><strong title={inspected?.data.fullLabel ?? inspected?.data.label}>{inspected ? structureNodePresentation(document, inspected.data,context).label : 'Find source item'}</strong><button type="button" aria-label="Close inspection" onclick={() => closeInspection()}>×</button></div>
+        <div class="inspection-heading"><strong title={inspected?.data.fullLabel ?? inspected?.data.label}>{inspected ? present(inspected.data).label : 'Find source item'}</strong><button type="button" aria-label="Close inspection" onclick={() => closeInspection()}>×</button></div>
           <div class="inspection-pages" aria-label="Inspection view">
             <button type="button" aria-pressed={inspectionPage === 'properties'} onclick={() => inspectionPage = 'properties'}>Details</button>
             <button type="button" aria-pressed={inspectionPage === 'relationships'} onclick={() => inspectionPage = 'relationships'}>Relationships</button>
@@ -468,12 +507,12 @@
               <p class="inspection-hint">Select an item on the graph.</p>
             {:else if inspectionPage === 'properties'}
               <div class="inspection-identity"><span>{inspected.data.kindLabel ?? inspected.data.kind}</span><code>{inspected.data.sourceId ?? parseStructureId(inspected.id)?.[2]}</code></div>
-              {#if inspected.data.occurrence}<button class="edit-handoff" type="button" disabled={blocked} onclick={() => navigate('inspector')}>Edit on canvas</button>{/if}
-              {#if inspected.data.kind === 'state'}<button class="edit-handoff" type="button" disabled={blocked} onclick={() => navigate('data')}>Edit in Data</button>{/if}
-              {#if inspected.data.kind === 'action'}<button class="edit-handoff" type="button" disabled={blocked} onclick={() => navigate('actions')}>Open Actions</button>{/if}
+              {#if editableSource && inspected.data.occurrence}<button class="edit-handoff" type="button" disabled={blocked} onclick={() => navigate('inspector')}>Edit on canvas</button>{/if}
+              {#if editableSource && inspected.data.kind === 'state'}<button class="edit-handoff" type="button" disabled={blocked} onclick={() => navigate('data')}>Edit in Data</button>{/if}
+              {#if editableSource && inspected.data.kind === 'action'}<button class="edit-handoff" type="button" disabled={blocked} onclick={() => navigate('actions')}>Open Actions</button>{/if}
               <div class="structure-facts">{#each facts as fact}<div><code>{fact.path}</code><span>{fact.value}</span></div>{/each}</div>
             {:else}
-              <div class="structure-relations">{#each related as edge (edge.id)}{@const other = graph.nodes.find(node => node.id === (edge.source === inspectedId ? edge.target : edge.source))}<button type="button" disabled={blocked} onclick={() => { if (other) select(other); }}><strong>{other ? structureNodePresentation(document, other.data,context).label : 'Source item'}</strong><span>{edge.label}</span><code>{edge.data?.path}</code></button>{/each}</div>
+              <div class="structure-relations">{#each related as edge (edge.id)}{@const other = graph.nodes.find(node => node.id === (edge.source === inspectedId ? edge.target : edge.source))}<button type="button" disabled={blocked} onclick={() => { if (other) select(other); }}><strong>{other ? present(other.data).label : 'Source item'}</strong><span>{edge.label}</span><code>{edge.data?.path}</code></button>{/each}</div>
               {#if !related.length}<p class="inspection-hint">No declared relationships.</p>{:else}<button type="button" onclick={() => { if (inspected) void reveal(inspected); }}>Show on graph</button>{/if}
             {/if}
           </div>
@@ -486,15 +525,15 @@
     {#if inspectionPage==='move'}
           <div class="structure-moves">
             <h3>Move inside</h3>
-            <label>Content<select aria-label="Content to move" value={moveSource} onchange={event => { moveSource = event.currentTarget.value; moveTarget = ''; }}><option value="">Choose content</option>{#each moveSources as node (node.id)}<option value={node.id}>{structureNodePresentation(document, node.data, context).label} · {node.data.sourceId}</option>{/each}</select></label>
-            <label>Container<select aria-label="Move destination" value={moveTarget} onchange={event => moveTarget = event.currentTarget.value}><option value="">Choose container</option>{#each targetOptions as node (node.id)}<option value={node.id}>{structureNodePresentation(document, node.data, context).label} · {node.data.sourceId}</option>{/each}</select></label>
-            <div class="move-actions"><button type="button" disabled={blocked || !moveSource || !targetOptions.some(node => node.id === moveTarget)} onclick={() => commitMove({ documentId: document.id, revision, source: moveSource, target: moveTarget })}>Move</button><button type="button" onclick={() => closeInspection()}>Cancel</button></div>
+            <label>Content<select aria-label="Content to move" value={moveSource} onchange={event => { moveSource = event.currentTarget.value; moveTarget = ''; }}><option value="">Choose content</option>{#each moveSources as node (node.id)}<option value={node.id}>{present(node.data).label} · {node.data.sourceId}</option>{/each}</select></label>
+            <label>Container<select aria-label="Move destination" value={moveTarget} onchange={event => moveTarget = event.currentTarget.value}><option value="">Choose container</option>{#each targetOptions as node (node.id)}<option value={node.id}>{present(node.data).label} · {node.data.sourceId}</option>{/each}</select></label>
+            <div class="move-actions"><button type="button" disabled={blocked || !moveSource || !targetOptions.some(node => node.id === moveTarget)} onclick={() => commitMove({ documentId: documentId, revision, source: moveSource, target: moveTarget })}>Move</button><button type="button" onclick={() => closeInspection()}>Cancel</button></div>
             <button type="button" disabled={blocked} onclick={()=>{inspectionOpen=false;}}>Choose on graph</button>
             <p class="inspection-hint">Moves content in the document. Undo restores its previous place.</p>
           </div>
 
     {:else}
-      <label class="source-finder">Source item<select aria-label="Structure source selection" disabled={blocked} value={inspectedId ?? ''} onchange={event=>{const node=graph.nodes.find(entry=>entry.id===event.currentTarget.value);if(node&&!blocked){closeInspection(false);void reveal(node).then(()=>onInspect?.(node.id,'properties'));}}}><option value="">Select an item</option>{#each graph.nodes as node (node.id)}<option value={node.id}>{structureNodePresentation(document,node.data,context).label} · {node.data.sourceId ?? parseStructureId(node.id)?.[2]}</option>{/each}</select></label>
+      <label class="source-finder">Source item<select aria-label="Structure source selection" disabled={blocked} value={inspectedId ?? ''} onchange={event=>{const node=graph.nodes.find(entry=>entry.id===event.currentTarget.value);if(node&&!blocked){closeInspection(false);void reveal(node).then(()=>onInspect?.(node.id,'properties'));}}}><option value="">Select an item</option>{#each graph.nodes as node (node.id)}<option value={node.id}>{present(node.data).label} · {node.data.sourceId ?? parseStructureId(node.id)?.[2]}</option>{/each}</select></label>
     {/if}
   </dialog>
 </section>

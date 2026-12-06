@@ -69,6 +69,8 @@ export type StructureEdgeData = Record<string, unknown> & {
   path: string;
   description?: string;
   role?: RelationRole;
+  /** Typed projection label when no stock Designer role represents this relationship. */
+  portLabel?: string;
   owner?: string;
   origin?: 'document' | 'host';
 };

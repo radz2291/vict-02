@@ -26,3 +26,25 @@ The explorer includes scoped card, menu, socket and toolbar styles plus public F
 Root exports: `StructureExplorer`, `StructureSourceNode`, `StructureRelationEdge` and all helpers. Nonvisual consumers can import `/projection`, `/semantics`, `/behavior`, `/connections`, `/trace`, `/geometry`, `/placement` and `/selection` without loading the explorer. `./styles.css` supports custom compositions.
 
 Studio migration retains thin compatibility reexports and a wrapper supplying product labels/callbacks. Saved schemas are unchanged; no implicit source migration, package publication or execution engine is introduced.
+
+## Preprojected structure
+
+`PreprojectedStructureExplorer` mounts the same Designer graph with a typed
+`StructureGraph` instead of a UI document. Supply a stable `graphId` and the
+exact `revision`, projection-owned node and edge IDs, and typed relationship
+roles. For declared relationships that have no stock Designer role, give the
+edge a `data.portLabel`. The renderer uses that label on both named sockets
+without guessing a relationship category.
+
+`onSelectionChange` receives a typed node or edge selection (or `undefined`).
+To synchronize an external outline/details view, pass the same selection
+back via `selectedItem` (use `null` for no selection). Omit `selectedItem` for
+local selection. Set `active` to false while the view is not in use.
+
+The read-only lane does not take document, edit, runtime or dispatch callbacks.
+Layout, position, zoom and selection changes belong to the local view.
+
+An external outline can also pass a new `focusRequest={{ item }}` to frame
+that item once through Designer's navigation. Keep the request stable when
+selection comes from the canvas so normal keyboard exploration and manual
+pan are not interrupted.
