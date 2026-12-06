@@ -1,0 +1,15 @@
+# Framework ownership and path selection
+
+## Map the layers before changing them
+
+- SDK and contracts declare app, data, graph and exact inputs/outputs. The application compiler checks supported definitions and bindings; an accepted declaration does not prove a renderer or installed host.
+- @victframework/ui is headless presentation metadata. @victframework/ui-svelte provides the actual Svelte renderer and public controls; add the relevant public specialist packages only if installed and needed. Follow the exact catalog IDs/revisions, styles and ControlScope imports for the renderer lane.
+- Choose the generic application path for standard lists, forms, detail and declared actions. Choose canonical UI-document path for custom composition that still uses real VICT controls. Compile app, documents, catalogs, resources, contracts and registrations with matching inputs. Use specialist host only for a genuine product need with exact public boundary qualification. Never register an entire bespoke screen or use raw standard HTML controls to claim equivalent native coverage.
+- Use public graph/capability declarations for execution. Keep session/run and activation semantics in the runtime, and saved/released/selected identities in native control. Do not dispatch a second workflow from frontend or implement a parallel approval engine. Role/permission and data validation are server-side. Domain code owns product-specific validation and transactions; use the public App Data or a justified specialist adapter behind its contract.
+- VICT's briefing and trace read the safe installed description; they don't execute. Discover scopes and stop at opaque or unavailable boundaries. A trace match on a local ID alone is not a relation; use full scoped identity.
+- Code islands can compose native controls and implement genuinely new interactions. If a needed control is absent, name the missing behavior, test the nearest supported options, propose a visible seam, and withhold native certification for the unsupported scope. Do not treat the host's sample grants or identity policy as ready for other apps.
+
+## Starting a new product
+Write the actor/job/outcome, primary data, consequences, who may see or change it, a responsive interaction, and the scope of the first slice. Discover the native scaffold/playbook, then match the explicit host lane to a compatible package closure; passing a core scaffold's catalog command does not install a renderer. For an existing app, preserve the chosen lane, exact recorded baseline, active data and user edits. Never switch app major grammar or renderer just to make an inspection tool happy.
+
+Select the actual path and cite its exact source/package evidence; version labels can refer to different archive identities. Do not infer a feature in the CF02 core from its presence in a separate UI Foundation or TORI study. If a combined lane is not qualified, separate the results: VICT-native UI and CF02 native governance may work in distinct tested lanes without proving their integration.

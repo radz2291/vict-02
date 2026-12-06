@@ -1,0 +1,5 @@
+# Composite YAML authoring candidate
+
+Baseline: VICT main 0883b6b. Add an opt-in subcommand to the existing scaffolder; do not alter runtime, existing app formats, installed releases or App Map. One manifest lists feature modules; the same native compiler must accept the aggregate before scaffolding or wiring modifies project source. Reuse a stock control's declared event; an explicit local adapter provides compiler metadata for its selected host, not execution authority. Keep domain code in TypeScript behind declared contracts. An invalid binding must not change the target or activate anything.
+
+Qualification: check catalog discovery and tool-authored declarations in a different project; verify existing CLI remains available. Update the Foundry skill only with the bounded route actually demonstrated. Hand a fresh agent the revised skill and WhatsApp-style brief, no pilot app or implementation coaching. Judge the output independently by ordinary chat UI, real message persistence, and traceable VICT dispatch. No publication or default-format change in this candidate.

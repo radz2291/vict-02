@@ -1,0 +1,6 @@
+interface:
+  display_name: 'VICT App Foundry'
+  short_description: 'Build and verify native, inspectable VICT apps'
+  default_prompt: 'Use $vict-app-foundry to build and verify my first useful VICT app journey. Show me what the actual App Map can prove.'
+policy:
+  allow_implicit_invocation: false
