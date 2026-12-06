@@ -1,6 +1,6 @@
 # CF03 Stage 03 — Declaration-native applications
 
-**Status:** implementation candidate, pending independent verification. See the [bounded handoff](../handoff/CF03-STAGE-03-HANDOFF.md) and the [ordinary-entry proof matrix](../../examples/cf03-shift-desk/README.md).
+**Status:** [independently verified and closed](CF03-STAGE-03-CLOSURE.md) for the bounded declaration-native app scope. See the [bounded handoff](../handoff/CF03-STAGE-03-HANDOFF.md) and the [ordinary-entry proof matrix](../../examples/cf03-shift-desk/README.md).
 
 Shift Desk starts a fresh two-module YAML app on the reusable native host. Its stock form uses the record route and declared resource action, and a separately authenticated UTC tick reaches the pinned native workflow. The selected workflow points to the exact declared and compiled agent profile. The fixture uses an actual offline controlled VICT/Mastra turn with the declared read capability, not a simulated grant or a live external model. Specialist parsers, SQL writes and agent provider adapters remain registered code. YAML owns composition and exact references rather than recreating those execution boundaries.
 
