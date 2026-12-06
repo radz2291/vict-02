@@ -52,7 +52,9 @@ function shift(): Plugin {
           const { createVictRenderer } = await server.ssrLoadModule('@victframework/ui-svelte');
           const { startShiftDesk } = await server.ssrLoadModule('/host.ts');
           const started: Awaited<ReturnType<typeof startShiftDesk>> = await startShiftDesk({
-            sourceRoot: root,
+            sourceRoot: process.env.CF03_SHIFT_SOURCE_ROOT
+              ? resolve(process.env.CF03_SHIFT_SOURCE_ROOT)
+              : root,
             dataDir,
             renderer: createVictRenderer(),
             ...(proofSecret === undefined ? {} : { fixtureKey: proofSecret }),

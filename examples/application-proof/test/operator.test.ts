@@ -1,5 +1,9 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createSqliteApplicationData } from '@victframework/appdata-sqlite';
 import { AgentStreamHub, createInMemoryAgentControlStores, createInMemoryStores, changeSetOperationIdentity } from '@victframework/runtime';
 import { ControlPlaneService, type ChangeSetSimulator } from '@victframework/control';
 import {
@@ -11,7 +15,7 @@ import { runVictCli, VictHttpClient, CLI_COMMANDS } from '@victframework/cli';
 import { readDescriptionTrace, readDescriptionBriefing, compileApplicationRelease } from '@victframework/application';
 import { afterEach, expect, it } from 'vitest';
 import { createProofServer } from '$lib/application/server';
-import { proofApplication } from '$lib/application/definition';
+import { noteInputContract, noteDeleteInputContract, noteResource, proofApplication } from '$lib/application/definition';
 import { createProofDraftOperator, summarizeKey } from './operator-fixture';
 import { startOperatorServing } from './operator-serving';
 
@@ -24,6 +28,7 @@ async function fixture(options: {
   install?: boolean;
   beforeCommit?: () => Promise<void>;
   simulator?: ChangeSetSimulator;
+  proofServer?: ReturnType<typeof createProofServer>;
 } = {}) {
   const actors = new Set(['author', 'other']);
   const stores = createInMemoryAgentControlStores();
@@ -43,7 +48,7 @@ async function fixture(options: {
     beforeCommit: options.beforeCommit,
   });
   const port: DraftOperatorPort = operator.port;
-  const server = createProofServer();
+  const server = options.proofServer ?? createProofServer();
   const mount = () => server.prepareMount('fixture-' + randomUUID());
   const ids = () => 'fixture-' + randomUUID();
   const controlPlane = new ControlPlaneService({
@@ -58,20 +63,21 @@ async function fixture(options: {
   const endpoint = 'http://127.0.0.1:' + await listenVictHttpServer(http);
   close.push(http.close);
   if (options.install !== false) operator.install(await mount(), proofApplication, 1);
-  async function cli(args: string[], token = 'local1') {
+  async function command(args: string[], token = 'local1') {
     const out: string[] = [];
-    const code = await runVictCli(['draft', ...args, '--json'], {
+    const code = await runVictCli([...args, '--json'], {
       stdout: (line) => out.push(line), stderr: () => {},
     }, { endpoint, token });
     return { code, result: JSON.parse(out.join('\n')) };
   }
+  const cli = (args: string[], token?: string) => command(['draft', ...args], token);
   async function govern<T>(name: string, payload: object, token = 'local1', key: string = randomUUID()) {
     const spec = CLI_COMMANDS[name]!;
     return await new VictHttpClient({ endpoint, token }).request(spec.method, spec.path, {
       payload: { ...payload }, idempotencyKey: key,
     }) as T;
   }
-  return { operator, cli, auth, mount, actors, stores, controlPlane, govern };
+  return { operator, cli, auth, mount, actors, stores, controlPlane, govern, command };
 }
 
 async function prepare(f: Awaited<ReturnType<typeof fixture>>) {
@@ -155,24 +161,53 @@ it('rechecks cancellation, permission and revision at the atomic journal', async
   expect(f.operator.readAppliedDraft(stale)).toBeUndefined();
 });
 
-it('serves a candidate only after exact compiled evidence, approval and guarded selection', async () => {
+it('CF03 Operator: serves a candidate only after exact tested evidence and preserves real records on denials', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'cf03-operator-'));
+  const open = (name: string) => createSqliteApplicationData({
+    path: join(dir, name + '.sqlite'), resources: [noteResource],
+    contracts: [noteInputContract, noteDeleteInputContract],
+  });
+  const activeData = open('serving');
+  const previewData = open('isolated-preview');
+  close.push(async () => {
+    activeData.close(); previewData.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const activeExecution = createProofServer(undefined, { dataAdapter: activeData });
+  const originalRecord = { id: 'operator-live-record', title: 'Keep this note' };
+  expect(await activeExecution.dispatch('act.create', originalRecord)).toMatchObject({ ok: true });
+  const durableBaseline = await activeExecution.listNotes();
+  expect(durableBaseline).toContainEqual(originalRecord);
+  const preserveData = async () => expect(await activeExecution.listNotes()).toEqual(durableBaseline);
   const appId = proofApplication.id;
   type Mounted = Awaited<ReturnType<ReturnType<typeof createProofServer>['prepareMount']>>;
-  let candidate: { mount: Mounted; release: string; position: number } | undefined;
+  let candidate: { mount: Mounted; release: string; position: number; preview: ReturnType<typeof createProofServer> } | undefined;
   let renderedCandidate: { applicationVersion: string; surfaceIds: readonly string[] } | undefined;
   const f = await fixture({
     install: false,
+    proofServer: activeExecution,
     simulator: {
       simulatorId: 'cf02.proof.real-ssr',
       async simulate({ record, operationIdentities }) {
         const op = record.operations[0];
         const material = candidate;
-        const valid =
+        const exact =
           material && record.operations.length === 1 &&
           op?.kind === 'select-release' && op.applicationId === appId &&
           op.releaseVersion === material.release &&
           renderedCandidate?.applicationVersion === material.mount.plan.applicationVersion &&
           renderedCandidate.surfaceIds.indexOf('sa.summarize') === material.position;
+        let valid = false;
+        if (exact && material) {
+          const before = await material.preview.runCount();
+          const result = await material.preview.dispatch('act.summarize', { id: 'operator-preview', title: 'candidate' });
+          const runs = await material.preview.runtime.listRuns();
+          const run = runs.at(-1);
+          valid = result.ok && (result.value as { summary?: string })?.summary === 'candidate (9 chars)' &&
+            runs.length === before + 1 &&
+            run?.activationVersion === material.mount.bindings.selectedActivationVersion &&
+            material === candidate;
+        }
         const status = valid ? 'applied' : 'blocked';
         return {
           outcome: valid ? 'passed' : 'blocked',
@@ -209,13 +244,28 @@ it('serves a candidate only after exact compiled evidence, approval and guarded 
   close.push(activeHost.close);
   const originalPage = await activeHost.read();
   const handles = await prepare(f);
-  expect((await f.cli(['apply', handles])).code).toBe(0);
+  await expect(f.cli(['apply', handles], 'local2')).resolves.toMatchObject({
+    result: { error: 'VICT_DRAFT_NOT_FOUND' },
+  });
+  expect(await activeHost.read()).toEqual(originalPage);
+  await preserveData();
+  const draftApply = await f.cli(['apply', handles]);
+  expect(draftApply).toMatchObject({ code: 0, result: { ok: true, data: { draftRevision: 2 } } });
   const resolved = f.operator.readAppliedDraft(handles);
   if (!resolved) throw Error('DRAFT_RECEIPT_REQUIRED');
-  const mounted = await createProofServer(resolved.candidate.plan).prepareMount('candidate-' + randomUUID());
+  const servingCandidate = createProofServer(resolved.candidate.plan, { dataAdapter: activeData });
+  const candidatePreview = createProofServer(resolved.candidate.plan, { dataAdapter: previewData });
+  const mounted = await servingCandidate.prepareMount('candidate-' + randomUUID());
+  const previewMount = await candidatePreview.prepareMount('preview-' + randomUUID());
   const nextVersion = await publish(mounted);
   expect(nextVersion).not.toBe(originalVersion);
-  candidate = { mount: mounted, release: nextVersion, position: resolved.candidate.toIndex };
+  expect(previewMount.bindings.selectedActivationVersion).toBe(mounted.bindings.selectedActivationVersion);
+  expect(compileApplicationRelease(previewMount.releaseManifest, previewMount.plan, previewMount.bindings))
+    .toMatchObject({ ok: true, release: { releaseVersion: nextVersion } });
+  expect(await candidatePreview.dispatch('act.create', { id:'private-preview', title:'Not a serving record' }))
+    .toMatchObject({ ok: true });
+  await preserveData();
+  candidate = { mount: mounted, release: nextVersion, position: resolved.candidate.toIndex, preview: candidatePreview };
   const previewHost = await startOperatorServing(() => candidate!.mount.plan);
   try {
     renderedCandidate = await previewHost.read();
@@ -256,6 +306,7 @@ it('serves a candidate only after exact compiled evidence, approval and guarded 
   expect((await check('declined', 'simulation')).outcome).toBe('passed');
   await decide('declined', 'declined');
   await expect(commit('declined')).rejects.toMatchObject({ code: 'VICT_CONTROL_CHANGESET_NOT_APPROVED' });
+  await preserveData();
   expect(await activeHost.read()).toEqual(originalPage);
 
   await propose('approved');
@@ -265,6 +316,7 @@ it('serves a candidate only after exact compiled evidence, approval and guarded 
   expect(simulation.outcome).toBe('passed');
   await expect(decide('approved', 'approved', 'local1')).rejects.toMatchObject({ code: 'VICT_ACTOR_SCOPE_DENIED' });
   await expect(commit('approved')).rejects.toMatchObject({ code: 'VICT_CONTROL_CHANGESET_NOT_APPROVED' });
+  await preserveData();
   await decide('approved', 'approved');
   await propose('stale-after-aba');
   await expect(f.govern('changeset evidence', {
@@ -298,6 +350,10 @@ it('serves a candidate only after exact compiled evidence, approval and guarded 
       head.selectionRevision !== original.selectionRevision + 1) throw Error('WRONG_SELECTED_RELEASE');
   f.operator.install(mounted, resolved.candidate.definition, head.selectionRevision);
   expect(await activeHost.read()).toEqual(renderedCandidate);
+  await preserveData();
+  expect(await f.command(['release', 'selected', '--applicationId', appId], 'installer')).toMatchObject({
+    code: 0, result: { ok: true, data: { release: { releaseVersion: nextVersion } } },
+  });
   const installed = await f.operator.inspect();
   if (!installed.ok) throw Error(installed.code);
   expect(installed.artifact.snapshot.releaseVersion).toBe(nextVersion);
@@ -319,4 +375,25 @@ it('serves a candidate only after exact compiled evidence, approval and guarded 
   await expect(commit('stale-after-aba')).rejects.toMatchObject({ code: 'VICT_CONTROL_BASE_STALE' });
   expect(await activeHost.read()).toEqual(originalPage);
   expect(await f.stores.control.listReleaseSelections(appId)).toHaveLength(3);
+  await preserveData();
+  activeData.close();
+  const reopened = open('serving');
+  try {
+    const recovered = createProofServer(undefined, { dataAdapter: reopened });
+    expect(await recovered.listNotes()).toEqual(durableBaseline);
+  } finally {
+    reopened.close();
+  }
+  if (process.env.CF03_OPERATOR_EVIDENCE_FILE) {
+    await writeFile(process.env.CF03_OPERATOR_EVIDENCE_FILE, JSON.stringify({
+      gate: 'CF03-05 Operator',
+      scope: 'local synthetic application proof',
+      draft: { revision: draftApply.result.data.draftRevision, applicationVersion: resolved.candidate.plan.applicationVersion },
+      tested: { validationRunId: validation.runId, simulationRunId: simulation.runId, activationVersion: mounted.bindings.selectedActivationVersion },
+      committed: { contentHash: committed.contentHash, operationDigest, releaseVersion: nextVersion, selectionRevision: head.selectionRevision },
+      installed: { appVersion: installed.artifact.snapshot.appVersion, releaseVersion: installed.artifact.snapshot.releaseVersion, structureDigest: installed.artifact.structureDigest },
+      negative: { otherActorDraftApply: 'VICT_DRAFT_NOT_FOUND', selfApproval: 'VICT_ACTOR_SCOPE_DENIED', unapprovedCommit: 'VICT_CONTROL_CHANGESET_NOT_APPROVED', staleAfterRollback: 'VICT_CONTROL_BASE_STALE' },
+      persistentRecords: { retainedCount: durableBaseline.length, previewWritesIsolated: true, reopenedIntact: true },
+    }, null, 2) + '\n');
+  }
 }, 120_000);

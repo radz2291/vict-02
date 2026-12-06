@@ -29,6 +29,7 @@ import {
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { compileApplicationPlaybook } from '@victframework/application';
+import { YAML_COMPILER_PACKAGE, yamlPlaybookScaffold } from './yaml-playbook.js';
 
 export interface ScaffoldVictAppOptions {
   /** The directory to scaffold into (created when missing). */
@@ -96,6 +97,8 @@ export interface ScaffoldVictHostOptions extends ScaffoldVictAppOptions {
   readonly hostLane: string;
   /** A closed, versioned portable playbook request, not source code. */
   readonly playbook?: unknown;
+  /** The existing TS output remains default unless a qualified YAML playbook is requested. */
+  readonly declaration?: 'yaml';
 }
 
 /** Discover the concrete supported host separately from playbook discovery. */
@@ -108,6 +111,9 @@ export const SCAFFOLD_HOST_CATALOG = Object.freeze({
       renderer: '@victframework/ui-svelte',
       data: '@victframework/appdata-sqlite',
       platformPackages: REQUIRED_PLATFORM_PACKAGES,
+      declarationFormats: Object.freeze(['ts', 'yaml']),
+      yamlRequiresPlaybook: true,
+      yamlCompilerPackage: YAML_COMPILER_PACKAGE,
     }),
   ]),
 });
@@ -140,6 +146,11 @@ export function scaffoldVictHost(options: ScaffoldVictHostOptions): ScaffoldVict
   if (options.targetDir.split(/[\\/]/).includes('..')) {
     return { status: 'refused', reason: 'INVALID_TARGET_PATH' };
   }
+  if (
+    options.declaration !== undefined &&
+    (options.declaration !== 'yaml' || options.playbook === undefined)
+  )
+    return { status: 'refused', reason: 'UNSUPPORTED_DECLARATION_REQUEST' };
   if (options.playbook === undefined) return scaffold(options);
   const expanded = compileApplicationPlaybook(options.playbook);
   if (!expanded.ok) return { status: 'refused', reason: expanded.code };
@@ -150,6 +161,17 @@ export function scaffoldVictHost(options: ScaffoldVictHostOptions): ScaffoldVict
   }
   if (options.appName !== expanded.application.name) {
     return { status: 'refused', reason: 'PLAYBOOK_APP_NAME_MISMATCH' };
+  }
+  if (options.declaration === 'yaml') {
+    if (!Object.hasOwn(options.platformDependencies, YAML_COMPILER_PACKAGE))
+      return { status: 'refused', reason: 'YAML_COMPILER_NOT_PINNED' };
+    let yaml: ReturnType<typeof yamlPlaybookScaffold>;
+    try {
+      yaml = yamlPlaybookScaffold(expanded);
+    } catch {
+      return { status: 'refused', reason: 'PLAYBOOK_YAML_COMPILATION_FAILED' };
+    }
+    return scaffold(options, yaml.definition, yaml.additional);
   }
   return scaffold(options, renderPlaybookDefinition(expanded.declarationJson));
 }
@@ -293,6 +315,7 @@ export function scaffoldVictApp(options: ScaffoldVictAppOptions): ScaffoldVictAp
 function scaffold(
   options: ScaffoldVictAppOptions,
   playbookDefinition?: string,
+  additionalFiles: readonly (readonly [string, string])[] = [],
 ): ScaffoldVictAppResult {
   const nameProblem = validateNames(options);
   if (nameProblem !== undefined) {
@@ -314,13 +337,19 @@ function scaffold(
     return { status: 'refused', reason: safety };
   }
 
-  const files = templates(targetDir, options.appName, packageName, options.platformDependencies)
-    .map(([path, content]) => [
+  const files = [
+    ...templates(targetDir, options.appName, packageName, options.platformDependencies),
+    ...additionalFiles,
+  ].map(([path, content]) => [
       path,
       path === 'src/lib/application/definition.ts' && playbookDefinition !== undefined
-        ? playbookDefinition : content,
+        ? playbookDefinition
+        : path === 'README.md' && additionalFiles.length > 0
+          ? '# ' + options.appName + '\n\nStart from this directory with `npm run dev`. Edit `app.yaml` and its `declarations/*.yaml` feature modules, then restart the local host. Stock pages and query bindings come from the declaration. The trusted TypeScript loader adds no capabilities or grants.\n'
+          : content,
     ] as const);
 
+  const generatedFiles = additionalFiles.length ? files.map(([file]) => file).sort() : GENERATED_FILES;
   // NON-DESTRUCTIVE: check every existing file first; write only when the
   // complete set is either absent or byte-identical.
   const conflicts: string[] = [];
@@ -356,7 +385,7 @@ function scaffold(
     return { status: 'conflict', conflicts };
   }
   if (missing.length === 0) {
-    return { status: 'unchanged', files: GENERATED_FILES };
+    return { status: 'unchanged', files: generatedFiles };
   }
 
   for (const [relativePath, content] of missing) {
@@ -376,7 +405,7 @@ function scaffold(
       throw error;
     }
   }
-  return { status: 'created', files: GENERATED_FILES };
+  return { status: 'created', files: generatedFiles };
 }
 
 /* ------------------------------------------------------------------ */

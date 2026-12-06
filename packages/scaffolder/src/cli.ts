@@ -156,7 +156,7 @@ if (argv[0] === 'composite' && argv[1] === 'discover') {
   function usage(): never {
     console.error(
       'Usage: vict-scaffold <targetDir> <appName> [packageName] --release-set <file.json>' +
-        ' [--host sveltekit-sqlite@1] [--playbook <request.json>] [--json]\n' +
+        ' [--host sveltekit-sqlite@1] [--playbook <request.json>] [--declaration yaml] [--json]\n' +
         '       vict-scaffold catalog | playbook <request.json>',
     );
     process.exit(2);
@@ -165,7 +165,7 @@ if (argv[0] === 'composite' && argv[1] === 'discover') {
   const positional: string[] = [];
   const flags = new Map<string, string>();
   let jsonOutput = false;
-  const validFlags = new Set(['--release-set', '--host', '--playbook']);
+  const validFlags = new Set(['--release-set', '--host', '--playbook', '--declaration']);
   for (let index = 0; index < argv.length; index += 1) {
     const item = argv[index];
     if (item === undefined) usage();
@@ -190,12 +190,14 @@ if (argv[0] === 'composite' && argv[1] === 'discover') {
   const releasePath = flags.get('--release-set');
   const hostLane = flags.get('--host');
   const playbookPath = flags.get('--playbook');
+  const declaration = flags.get('--declaration');
   if (
     targetDir === undefined ||
     appName === undefined ||
     releasePath === undefined ||
     positional.length > 3 ||
-    (playbookPath !== undefined && hostLane === undefined)
+    (playbookPath !== undefined && hostLane === undefined) ||
+    (declaration !== undefined && (declaration !== 'yaml' || playbookPath === undefined))
   )
     usage();
 
@@ -217,7 +219,12 @@ if (argv[0] === 'composite' && argv[1] === 'discover') {
   const result =
     hostLane === undefined
       ? scaffoldVictApp(options)
-      : scaffoldVictHost({ ...options, hostLane, playbook });
+      : scaffoldVictHost({
+          ...options,
+          hostLane,
+          playbook,
+          ...(declaration === 'yaml' ? { declaration } : {}),
+        });
   if (jsonOutput) {
     console.log(JSON.stringify(result));
     process.exit(result.status === 'created' || result.status === 'unchanged' ? 0 : 1);

@@ -107,6 +107,9 @@ export {
 export {
   readDescriptionBriefing,
   readDescriptionTrace,
+  readAppInspectorBriefing,
+  readAppInspectorTrace,
+  type AppInspectorReadAccess,
   type DescriptionTraceDirection,
   type DescriptionTraceOptions,
 } from './description-instruments.js';

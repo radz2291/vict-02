@@ -1,0 +1,88 @@
+{
+  "schema": "vict.foundry-tool-contract@1",
+  "generatedFrom": "Built workspace binaries and public package exports. Catalogs confer no authority.",
+  "catalog": {
+    "playbooks": {
+      "schema": "vict.application.playbook-catalog@1",
+      "playbooks": [
+        {
+          "id": "routed-workspace",
+          "version": "1",
+          "title": "Routed workspace",
+          "requestSchema": "vict.application.playbook-request@1",
+          "parameters": "appId, revision, name, pages[]",
+          "page": "id, path, title, regions[]",
+          "region": "name, blocks[]",
+          "blocks": [
+            "text: kind, id, content",
+            "register: kind, id, titleLabel, caption"
+          ],
+          "authority": "declaration-only"
+        }
+      ]
+    },
+    "hosts": {
+      "schema": "vict.scaffold.host-catalog@1",
+      "lanes": [
+        {
+          "id": "sveltekit-sqlite@1",
+          "host": "SvelteKit",
+          "renderer": "@victframework/ui-svelte",
+          "data": "@victframework/appdata-sqlite",
+          "platformPackages": [
+            "@victframework/application",
+            "@victframework/appdata-sqlite",
+            "@victframework/ui-svelte",
+            "@victframework/runtime",
+            "@victframework/sdk",
+            "@victframework/store-sqlite"
+          ],
+          "declarationFormats": [
+            "ts",
+            "yaml"
+          ],
+          "yamlRequiresPlaybook": true,
+          "yamlCompilerPackage": "@victframework/scaffolder"
+        }
+      ]
+    }
+  },
+  "governedCommands": [
+    "release selected",
+    "release selections",
+    "release select",
+    "activation select",
+    "draft propose",
+    "draft bind",
+    "draft check",
+    "draft apply",
+    "changeset propose",
+    "changeset check",
+    "changeset evidence",
+    "changeset decide",
+    "changeset commit",
+    "changeset get"
+  ],
+  "vocabularyDigest": "0f11d67423ff6e912dace80ae19c89a4e2ff2ef32c30c6ced4f39b9f7f0b6fc7",
+  "requiredExports": {
+    "@victframework/application": [
+      "projectApplicationDescription",
+      "readDescriptionBriefing",
+      "readDescriptionTrace",
+      "projectAppInspector",
+      "readAppInspectorBriefing",
+      "readAppInspectorTrace"
+    ],
+    "@victframework/scaffolder/composite": [
+      "checked",
+      "scaffold",
+      "wire",
+      "addModule"
+    ]
+  },
+  "uiExports": {
+    "@victframework/ui-svelte/authoring": true,
+    "@victframework/ui-flow-svelte/authoring": true,
+    "@victframework/ui-structure-svelte": true
+  }
+}

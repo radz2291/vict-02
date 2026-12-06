@@ -1,0 +1,45 @@
+name: Foundry tool compatibility
+
+on:
+  pull_request:
+    paths:
+      - '.agents/skills/vict-app-foundry/**'
+      - 'packages/**'
+      - 'examples/cf03-*/**'
+      - 'scripts/check-foundry-*.mjs'
+      - 'package*.json'
+      - 'tsconfig*.json'
+      - '.github/workflows/foundry-contract.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.agents/skills/vict-app-foundry/**'
+      - 'packages/**'
+      - 'examples/cf03-*/**'
+      - 'scripts/check-foundry-*.mjs'
+      - 'package*.json'
+      - 'tsconfig*.json'
+      - '.github/workflows/foundry-contract.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Skill paths, native tool calls and generated catalog
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm install -g npm@11.19.1
+      - run: npm ci --ignore-scripts
+      - run: npm run build:hosted
+      - run: npm run build -w @victframework/application -w @victframework/scaffolder -w @victframework/cli
+      - run: node scripts/check-foundry-skill.mjs
+      - run: node scripts/check-foundry-contract.mjs --prove-stale
