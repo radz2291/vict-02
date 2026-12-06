@@ -1,0 +1,34 @@
+# Composite YAML authoring (opt-in candidate)
+
+Use this lane when the brief asks to test a readable, modular declaration. It is not the default for existing projects. Do not migrate an existing app for a test.
+
+Use a verified checkout of the target revision. Confirm that its scaffolder exposes the composite commands before relying on this opt-in lane. Use the actual framework CLI and public UI renderer, not an app-specific parser or a borrowed trial app.
+
+```text
+node <framework>/packages/scaffolder/dist/cli.js composite catalog <app-root> <trusted-local-adapter.mjs>
+node <framework>/packages/scaffolder/dist/cli.js composite scaffold <app-root> <trusted-local-adapter.mjs> <request.json>
+node <framework>/packages/scaffolder/dist/cli.js composite wire <app-root> <trusted-local-adapter.mjs> <request.json>
+node <framework>/packages/scaffolder/dist/cli.js composite check <app-root> <trusted-local-adapter.mjs>
+```
+
+The app root must exist. The trusted adapter is local executable code you own. Export `nativeOptions` as the input normally supplied to VICT's application compiler (except the declaration, UI documents and fields which are owned by YAML). Use real catalog descriptors from the selected renderer closure, contract metadata including IDs/revisions, and declared host capability references. Optionally export `descriptors` to list the exact catalog selected. Linking never grants authority.
+
+For `scaffold`, provide a JSON object with `app` (manifest) and `fragments` (pairs of a path like `declarations/inbox.yaml` and that feature's declaration object). The manifest shape is `{format:"vict-composite@1",app:{id,name,revision,composition},modules:[...]}`; use native VICT application composition fields, for example `{navigation:"sidebar",responsive:{navigationAt:"small"}}`. Module objects have `id` and optional `routes`, `screens`, `documents`, `actions`, and `viewFields`. These use native VICT shapes, not a parallel component or workflow language. Decide feature ownership from the actual journey. Requests are tooling inputs, not a second editable application. The generated YAML is the source.
+
+For `wire` use `{module,document,node,action,input,label?,replace?}`. It wires a stock Button's `press` to a named action. Supply native input binding values, such as `{type:"literal",value:"example"}` for static input; use native binding shapes for dynamic values, and test the actual UI. Set `replace:true` only for an intentional change. For a different supported control/event use the native document shape in scaffold input; don't disguise an unsupported event or hand-write a parallel dispatch. Record unsupported scope. The CLI validates before writing and emits a source location for missing actions; capturing the source location in the installed App Map is not included.
+
+The host must compile the same YAML at boot. It can import `checked(root,nativeOptions)` from the built scaffolder `dist/composite.js` (package export `@victframework/scaffolder/composite` when the candidate is installed) for the native plan; do not maintain a shadow TS declaration. Render through native DocumentHost, register action contracts/permissions and keep business logic in TypeScript, and verify receipts and data through the real app. Capture catalog, scaffold, wire and check output, including which files/connection they authored; demonstrate one rejected link or input and the unchanged working result. A validator run after free-writing YAML is not tool-led authoring.
+
+## Discover beyond the app before choosing controls
+
+For any new or changed UI, first search the selected framework's UI packages by the interaction the user needs, without requiring an exact component name. Run:
+
+```text
+node <framework>/packages/scaffolder/dist/cli.js composite discover <app-root> <framework-root> "<interaction words>" [trusted-local-adapter.mjs]
+```
+
+Treat `catalog` as only the app's selected descriptors, not the set VICT offers. `discover` lists package families, public authoring entry points and source matches, marking selected, resolvable but not selected, or framework-source only. These are leads, not coverage guarantees or compatibility proof. Follow the relevant family docs/authoring export even if the search returns no match. Read its revisioned props and events and test the stock candidate in the actual compiler and renderer before creating a wrapper. If the installed package is not available on this supported baseline, or the stock candidate fails a required behavior, record the exact attempt and proof. An untested fallback does not pass Foundry UI qualification.
+
+## Grow an existing app
+
+Do not re-scaffold an existing declaration. Use `node <framework>/packages/scaffolder/dist/cli.js composite add-module <app-root> <trusted-local-adapter.mjs> <request.json>`, with `{file:"declarations/<feature>.yaml",fragment:{id,...}}`. The same compiler checks the whole candidate; the module is installed before the manifest points to it. Invalid candidates leave existing modules unchanged. A real evolution test includes a named cross-module connection, the original flow and data intact, and restart proof. Use TypeScript for new domain/capability handlers; do not churn working .mjs merely to match the target. There is no requirement to have a separate app-owned adapter, host, or extension file when a qualified shared host covers it. Keep the format opt-in until an independent product test confirms it.

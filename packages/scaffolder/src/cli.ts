@@ -32,6 +32,44 @@ function readJson(path: string): unknown {
   }
 }
 
+if (argv[0] === 'composite' && argv[1] === 'discover') {
+  try {
+    const [, , appRoot, frameworkRoot, query, adapter] = argv;
+    if (!appRoot || !frameworkRoot || query === undefined || argv.length > 6) throw Error('Usage: vict-scaffold composite discover <app-root> <framework-root> <query> [trusted-local-adapter.mjs]');
+    const { resolve } = await import('node:path');
+    const { pathToFileURL } = await import('node:url');
+    const { discoverUi } = await import('./ui-discovery.js');
+    const selected = adapter ? await import(pathToFileURL(resolve(adapter)).href) : {};
+    console.log(JSON.stringify(discoverUi(resolve(appRoot), resolve(frameworkRoot), query, selected.descriptors ?? selected.nativeOptions?.uiExtensions ?? [])));
+  } catch (error) {
+    console.error(JSON.stringify({ ok:false, message:error instanceof Error ? error.message : String(error) }));
+    process.exitCode = 1;
+  }
+} else if (argv[0] === 'composite') {
+  const [, command, root, adapterPath, requestPath] = argv;
+  try {
+    if (!root || !adapterPath || !['catalog','scaffold','wire','check','add-module'].includes(command ?? '') || argv.length !== (['wire','scaffold','add-module'].includes(command ?? '') ? 5 : 4)) {
+      throw new Error('Usage: vict-scaffold composite <catalog|scaffold|wire|check|add-module> <project> <trusted-local-adapter.mjs> [request.json]');
+    }
+    const { pathToFileURL } = await import('node:url');
+    const { resolve } = await import('node:path');
+    const { nativeOptions, descriptors } = await import(pathToFileURL(resolve(adapterPath)).href);
+    const { scaffold, wire, checked, addModule } = await import('./composite.js');
+    const input = requestPath ? readJson(requestPath) : undefined;
+    const result = command === 'catalog' ? { components: (descriptors ?? nativeOptions.uiExtensions ?? []).map((item: { id: string }) => item.id) }
+      : command === 'scaffold' ? scaffold(resolve(root), input as Record<string, unknown>, nativeOptions)
+      : command === 'add-module' ? addModule(resolve(root), input as Record<string, unknown>, nativeOptions)
+      : command === 'wire' ? wire(resolve(root), input as Record<string, unknown>, nativeOptions)
+      : (() => {
+        const { candidate } = checked(resolve(root), nativeOptions);
+        return { app: candidate.declaration.id, sources: candidate.sources, actions: candidate.declaration.actions.map((item: {id: string}) => item.id) };
+      })();
+    console.log(JSON.stringify(result));
+  } catch (error) {
+    console.error(JSON.stringify({ ok: false, message: error instanceof Error ? error.message : String(error) }));
+    process.exitCode = 1;
+  }
+} else {
 if (argv[0] === 'catalog' && argv.length === 1) {
   console.log(
     JSON.stringify(
@@ -146,3 +184,5 @@ if (result.status === 'conflict') {
 }
 console.error('Refused: ' + result.reason);
 process.exit(1);
+
+}
