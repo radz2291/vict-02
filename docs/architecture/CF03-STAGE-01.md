@@ -1,6 +1,6 @@
 # CF03 Stage 01 — Application semantics
 
-**Status:** implementation candidate, pending independent test and closure. [Stage 00 closure](CF03-STAGE-00-CLOSURE.md) and the [Stage 01 handoff](../handoff/CF03-STAGE-01-HANDOFF.md) govern the scope.
+**Status:** [independently verified and closed](CF03-STAGE-01-CLOSURE.md) for compile and inspection. [Stage 00 closure](CF03-STAGE-00-CLOSURE.md) and the [Stage 01 handoff](../handoff/CF03-STAGE-01-HANDOFF.md) govern the scope.
 
 ## Before and after
 
