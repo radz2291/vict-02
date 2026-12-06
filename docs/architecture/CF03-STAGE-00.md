@@ -1,6 +1,6 @@
 # CF03 Stage 00 — Native Application Architecture
 
-**Status:** APP-002 authoring direction ratified by the owner. Architecture challenge of the prior draft completed; this corrective candidate and the baseline evidence still require independent closure review. Do not start Stage 01 until that gate is recorded.
+**Status:** Stage 00 closed at its architectural scope, with known baseline issues carried. The [closure record](CF03-STAGE-00-CLOSURE.md) records the independent reviews, ratification and authorized Stage 01 boundary.
 
 **Source baseline:** `vict-02/main@55d64f119dfd694bbd4c5031fc4a97862c7e5c8b`, tree `37d308d2bbd58832d669130edf165998b2b9b934`.
 

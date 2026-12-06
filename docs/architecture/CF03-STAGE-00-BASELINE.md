@@ -51,3 +51,30 @@ The release inventory suites additionally detect that publishable workspace meta
 | Foundry evidence | Update affected repository references with framework changes and rerun the static check. | Stage 05 requires a clean fresh-agent product build plus real user journey and authoritative structure proof. |
 
 This is the builder's baseline record. [CF03 Stage 00](CF03-STAGE-00.md) contains scope, acceptance, independent challenge and the stop point.
+
+## Corrected full rerun
+
+A new Linux checkout used exact product SHA `55d64f1`, tree `37d308d`, Node 24.22.3, npm 11.19.1 and the unchanged lock. The npm bin installer changed one tracked file's executable bit locally, not its bytes; no source change was committed. The run ordered clean-build reproduction before the hosted prerequisite, then applied the known SvelteKit and VM-module setup **before** the full suite. This is a separate run from the pre-sync ledger and PR #5.
+
+| Command and order | Exit | Observed result |
+| --- | --- | --- |
+| `npm ci --ignore-scripts --no-audit --no-fund --fetch-retries=1` | 0 | 744 packages installed. |
+| `npm run build` on fresh tree | 2 | Same unresolved PostgreSQL package/types in Mastra; dependent TS7006 diagnostics. |
+| `npm run build:hosted`; then `npm run build` | 0, 0 | Complete build with the documented prerequisite. |
+| `npm exec -w application-proof -- svelte-kit sync` | 0 | Generated config before tests. |
+| `node scripts/check-foundry-skill.mjs` | 0 | 16 bundled links and other static checks. |
+| `npm run verify:release-set` | 1 | Same Mastra → PostgreSQL frozen-set mismatch. Release identity agrees; this does not waive inventory. |
+| §Description targeted command with `--maxWorkers=2` | 0 | Four files, 18 passed. |
+| `NODE_OPTIONS=--experimental-vm-modules npm test -- --maxWorkers=2 --reporter=default --reporter=json --outputFile.json=<evidence>/full.json` | 1 | 3,597 passed, 6 failed, 39 skipped; 275 passed files, 15 failed files, 5 skipped files. |
+| `NODE_OPTIONS=--max-old-space-size=3584 npm run typecheck` | 2 | 445 diagnostic lines. |
+
+The earlier full pass count of 3,579 increases by the 18 tests in four restored inspection files; failed assertion count stays six. Fresh failure identities:
+
+- Renderer date range keyboard probes: first selection emits one `startChange`; end-only selection is ordered and matches displayed state.
+- Trusted publishing inventory: exact 14-member repository set and frozen topological order.
+- UI Flow authoring: exact registered grammar identity with omitted-revision compatibility.
+- UI Media SVG assets: import the supplied subset and reject script/DTD/event-bearing source.
+
+Failed-to-load files: `scripts/test/{bootstrap-artifact,release-authority}.test.mjs`; `packages/ui-media-svelte/test/{consumer,embed,library}.svelte.test.ts`; `packages/ui-patterns-svelte/test/{drawer-isolation,drawer-portal,focus,owned-dialog-independent,owned-dialog,patterns}.test.ts`.
+
+Independent spot-check on the prepared exact baseline: four inspection suites rerun with VM modules, `--maxWorkers=1 --no-cache`, 18/18 passed; Foundry passed; local release-set refusal reproduced. The verifier reviewed, but did not independently rerun, the clean-build failure. The gating scope here is architectural consolidation, not a green release. Keep the existing dispositions in the table above. No release or deployment operation ran.
