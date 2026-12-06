@@ -1,15 +1,16 @@
+import { required } from './fixture-assertions.js';
 import {expect,test} from 'vitest';
 import {flowGestureClasses,guardFlowGestures} from '../src/flow-gesture-boundary.js';
 
 test('independent three-level ownership ignores guards outside the nearest root without cancelling native events',()=>{
  const outer=document.createElement('section'),middle=document.createElement('section'),inner=document.createElement('section'),wrapper=document.createElement('div'),target=document.createElement('div');
  wrapper.className='nopan nowheel';outer.append(wrapper);wrapper.append(middle);middle.append(inner);inner.append(target);document.body.append(outer);
- const roots=[outer,middle,inner],classes=roots.map((_,i)=>flowGestureClasses('independent-'+i)),actions=roots.map((root,i)=>guardFlowGestures(root,classes[i]));
+ const roots=[outer,middle,inner],classes=roots.map((_,i)=>flowGestureClasses('independent-'+i)),actions=roots.map((root,i)=>guardFlowGestures(root,required(classes[i])));
  try{
   for(const type of ['mousedown','touchstart','wheel','dblclick']){
    const event=new Event(type,{bubbles:true,cancelable:true});expect(target.dispatchEvent(event)).toBe(true);expect(event.defaultPrevented).toBe(false);
-   expect(outer.classList.contains(classes[0].noPanClass)).toBe(true);expect(middle.classList.contains(classes[1].noPanClass)).toBe(true);expect(inner.classList.contains(classes[2].noPanClass)).toBe(false);
-   expect(outer.classList.contains(classes[0].noWheelClass)).toBe(true);expect(middle.classList.contains(classes[1].noWheelClass)).toBe(true);expect(inner.classList.contains(classes[2].noWheelClass)).toBe(false);
+   expect(outer.classList.contains(required(classes[0]).noPanClass)).toBe(true);expect(middle.classList.contains(required(classes[1]).noPanClass)).toBe(true);expect(inner.classList.contains(required(classes[2]).noPanClass)).toBe(false);
+   expect(outer.classList.contains(required(classes[0]).noWheelClass)).toBe(true);expect(middle.classList.contains(required(classes[1]).noWheelClass)).toBe(true);expect(inner.classList.contains(required(classes[2]).noWheelClass)).toBe(false);
   }
  }finally{actions.reverse().forEach(action=>action.destroy());outer.remove();}
 });

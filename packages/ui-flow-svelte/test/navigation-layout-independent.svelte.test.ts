@@ -1,3 +1,4 @@
+import { deferred, required } from './fixture-assertions.js';
 import {beforeEach,expect,test,vi} from 'vitest';
 import {mount,unmount,flushSync} from 'svelte';
 import {navigationLayout,navigationFrame} from './navigation-layout-state.svelte.js';
@@ -11,17 +12,17 @@ const settle=async()=>{flushSync();await new Promise(resolve=>setTimeout(resolve
 beforeEach(()=>{control.fit.mockReset();navigationFrame.scale=.321269;navigationFrame.expectedWidth=736.8*.321269;navigationFrame.expectedHeight=378.4*.321269;navigationLayout.width=237;navigationLayout.height=122;});
 
 test('a replacement frame already ready before old async fit settles retries immediately once, preserving focused draft',async()=>{
- const pending:ReturnType<typeof Promise.withResolvers<boolean>>[]=[];
- control.fit.mockImplementation(()=>{const next=Promise.withResolvers<boolean>();pending.push(next);return next.promise;});
+ const pending:ReturnType<typeof deferred<boolean>>[]=[];
+ control.fit.mockImplementation(()=>{const next=deferred<boolean>();pending.push(next);return next.promise;});
  const target=document.createElement('div');document.body.append(target);const settled=vi.fn(),app=mount(Host,{target,props:{settled}});
  try{
   await settle();expect(control.fit).toHaveBeenCalledTimes(1);
   const input=target.querySelector('input')!;input.focus();input.value='Manual pending-fit draft';
   navigationFrame.scale=.5;navigationFrame.expectedWidth=368.4;navigationFrame.expectedHeight=189.2;navigationLayout.width=368;navigationLayout.height=189;
   await settle();expect(control.fit).toHaveBeenCalledTimes(1);
-  pending[0].resolve(true);await settle();
+  required(pending[0]).resolve(true);await settle();
   expect(settled).not.toHaveBeenCalled();expect(control.fit).toHaveBeenCalledTimes(2);
-  pending[1].resolve(true);await settle();expect(settled).toHaveBeenCalledTimes(1);
+  required(pending[1]).resolve(true);await settle();expect(settled).toHaveBeenCalledTimes(1);
   expect(target.querySelector('input')).toBe(input);expect(document.activeElement).toBe(input);expect(input.value).toBe('Manual pending-fit draft');
   navigationLayout.width=369;await settle();expect(control.fit).toHaveBeenCalledTimes(2);
  }finally{await unmount(app);target.remove();}

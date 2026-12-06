@@ -62,7 +62,7 @@ describe('registered agent-authored rich graph consumer', () => {
         props: {
           graph: serializeGraph(graphFixture()),
           viewState,
-          ongraphchange: (value) => writes.push(value),
+          ongraphchange: (value: string) => writes.push(value),
         },
       }),
       two = mount(GraphSurface, {
@@ -70,7 +70,7 @@ describe('registered agent-authored rich graph consumer', () => {
         props: {
           graph: serializeGraph(graphFixture()),
           viewState,
-          ongraphchange: (value) => otherWrites.push(value),
+          ongraphchange: (value: string) => otherWrites.push(value),
         },
       });
     await settle();
@@ -239,7 +239,7 @@ describe('registered agent-authored rich graph consumer', () => {
         extensionImplementations: flowAuthoringImplementations,
         dispatch: async () => undefined,
         navigate: () => {},
-        onStateChange: (key, value) => {
+        onStateChange: (key: string, value: unknown) => {
           if (key === 'graph' && typeof value === 'string') writes.push(value);
         },
       },

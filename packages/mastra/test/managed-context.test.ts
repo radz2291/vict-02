@@ -14,6 +14,10 @@ import {
   createGovernedMemoryDeletionPort,
 } from '../src/index.js';
 
+function assertPrompt(prompt: string | undefined): asserts prompt is string {
+  if (prompt === undefined) throw Error('Expected the executed model prompt to be captured');
+}
+
 const url = process.env.VICT_TEST_DATABASE_URL;
 const modelProfile = {
   id: 'generic-offline',
@@ -164,7 +168,7 @@ describe.skipIf(!url)('managed native context composition', () => {
                     format: 2,
                     parts: [
                       { type: 'text', text },
-                      { type: 'reasoning', text: 'PRIVATE_REASONING_SENTINEL' },
+                      { type: 'reasoning', reasoning: 'PRIVATE_REASONING_SENTINEL', details: [] },
                     ],
                   },
                 },
@@ -264,8 +268,10 @@ describe.skipIf(!url)('managed native context composition', () => {
         expect(prompts[0]).not.toContain('## Recall');
         expect(prompts[0]).not.toContain('ARCHIVED-RAW-SOURCE');
         expect(prompts[0]).not.toContain('PRIVATE_REASONING_SENTINEL');
-        expect(prompts[0].match(/RECENT-SOURCE/g)).toHaveLength(1);
-        expect(prompts[0].match(/Current question/g)).toHaveLength(1);
+        const [firstPrompt] = prompts;
+        assertPrompt(firstPrompt);
+        expect(firstPrompt.match(/RECENT-SOURCE/g)).toHaveLength(1);
+        expect(firstPrompt.match(/Current question/g)).toHaveLength(1);
         const selection = await service.selectedContext('book', 'turn-1');
         expect((selection?.payload as any).sourceMessageIds).toEqual(['recent-source']);
         expect((selection?.payload as any).scope).toBe('memory-additions');
@@ -327,9 +333,11 @@ describe.skipIf(!url)('managed native context composition', () => {
         );
         expect(second.status).toBe('completed');
         expect(prompts).toHaveLength(2);
-        expect(prompts[1].match(/RECENT-SOURCE/g)).toHaveLength(1);
-        expect(prompts[1].match(/Current question/g)).toHaveLength(1);
-        expect(prompts[1].match(/Second question/g)).toHaveLength(1);
+        const secondPrompt = prompts[1];
+        assertPrompt(secondPrompt);
+        expect(secondPrompt.match(/RECENT-SOURCE/g)).toHaveLength(1);
+        expect(secondPrompt.match(/Current question/g)).toHaveLength(1);
+        expect(secondPrompt.match(/Second question/g)).toHaveLength(1);
         expect((await service.recall({ conversationId: 'book' })).messages).toHaveLength(6);
         if (memoryProfile === 'native-thread-recoverable') {
           let release!: () => void;

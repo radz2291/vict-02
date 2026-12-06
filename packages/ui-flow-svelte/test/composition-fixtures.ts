@@ -1,19 +1,20 @@
+import { editableFixture, required, type MutableFixture } from './fixture-assertions.js';
 import type { UiDocument, UiExpression, UiSlotScope } from '@victframework/ui';
 import { serializeGraph, type GraphDocument } from '../src/editor/model.js';
 import {migrateGraphV1ToV2} from '../src/editor/model-v2.js';
 
 type Node = UiDocument['nodes'][string];
 /** Supporting fixture only, never actual-agent authoring evidence. */
-export function typedCompositionDocument(kind:'media'|'research',id=`typed-${kind}`):UiDocument {
+export function typedCompositionDocument(kind:'media'|'research',id=`typed-${kind}`): MutableFixture<UiDocument> {
   const source=compositionDocument(kind,id);
   const migrated=migrateGraphV1ToV2(compositionGraph(kind),{acknowledgeUnmappedConstraints:true});
   if(!migrated.ok)throw Error(JSON.stringify(migrated));
   for(const node of Object.values(source.nodes))if(node.kind==='component'&&['vict.flow.workspace','vict.flow.viewport','vict.flow.port'].includes(node.definitionId))node.revision='2';
   if(kind==='media'){
     migrated.graph.nodeTypes.find(type=>type.id==='settings')!.parameters.weights={type:'numberList',default:[24]};
-    const workspace=source.nodes.workspace;if(workspace.kind!=='component')throw Error('Fixture workspace');
+    const workspace=required(source.nodes.workspace);if(workspace.kind!=='component')throw Error('Fixture workspace');
     workspace.slots!.body!.scope!.state!.weights={key:'weights',type:'numberList',initial:[0],controlled:true};
-    const card=source.nodes['settings-card'];if(card.kind!=='element')throw Error('Fixture settings');card.children.push('weights-slider');
+    const card=required(source.nodes['settings-card']);if(card.kind!=='element')throw Error('Fixture settings');card.children.push('weights-slider');
     source.nodes['weights-slider']={kind:'component',id:'weights-slider',definitionId:'vict.catalog.slider',revision:'1',props:{label:{type:'literal',value:'Node weights'},value:{type:'ref',path:'state.weights'},min:{type:'literal',value:0},max:{type:'literal',value:100}},outputs:{valueChange:{setState:{key:'weights'}}},classes:['nodrag','nopan','nowheel']};
   }
   source.localState.graph={key:'graph',type:'string',initial:JSON.stringify(migrated.graph)};
@@ -70,7 +71,7 @@ export function compositionGraph(kind: 'media' | 'research'): GraphDocument {
   };
 }
 
-export function compositionDocument(kind: 'media' | 'research', id = `composed-${kind}`): UiDocument {
+export function compositionDocument(kind: 'media' | 'research', id = `composed-${kind}`): MutableFixture<UiDocument> {
   const bodyScope: UiSlotScope = {
     schema: 'vict.ui-slot-scope@1',
     props: [{ name: 'nodeId', type: 'string' }, { name: 'nodeType', type: 'string' }, { name: 'label', type: 'string' }, { name: 'readOnly', type: 'boolean' }],
@@ -135,12 +136,12 @@ export function compositionDocument(kind: 'media' | 'research', id = `composed-$
     'gate-out': port('gate-out', 'result', ['gate-caption']), 'gate-caption': text('gate-caption', 'Editorial decision'),
     review: button('review', 'Request editorial signoff', 'review', literal('request-editorial-signoff')),
   });
-  return {
+  return editableFixture<UiDocument>({
     schema: 'vict.ui-document@1', id, revision: '1', root: 'workspace', nodes,
     componentDefinitions: kind === 'research' ? {
       'app.review-heading': { id: 'app.review-heading', revision: '1', root: 'review-heading-root', props: [{ name: 'caption', type: 'string' }], slots: {} },
     } : {}, styleSources: {}, tokens: {}, conditions: {}, assets: {},
     theme: { schema: 'vict.ui-theme@1', roles: { surface: kind === 'media' ? '#142531' : '#fcf8ee', text: kind === 'media' ? '#f5f7fa' : '#302a21', border: kind === 'media' ? '#324b60' : '#d8cbae', accent: kind === 'media' ? '#48bea9' : '#856527' } },
     localState: { graph: { key: 'graph', type: 'string', initial: serializeGraph(compositionGraph(kind)) }, intent: { key: 'intent', type: 'string', initial: '' }, operationResult: { key: 'operationResult', type: 'string', initial: '' } },
-  };
+  });
 }

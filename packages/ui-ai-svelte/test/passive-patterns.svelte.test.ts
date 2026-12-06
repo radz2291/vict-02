@@ -44,7 +44,7 @@ describe('public AI authoring patterns', () => {
   it('emits supplied file selection only when explicitly enabled; never reads files', async () => {
     const events: unknown[] = [], target = document.createElement('div'); document.body.append(target);
     const data = JSON.stringify({version: 1, nodes: [{path: 'project/file.txt', name: 'file.txt'}]});
-    const component = mount(PublicPattern, {target, props: {kind: 'file-tree', props: {data, allowSelect: true}, occurrenceKey: 'case', nodeId: 'case', io: {emit: (name, value) => events.push([name, value])}}});
+    const component = mount(PublicPattern, {target, props: {kind: 'file-tree', props: {data, allowSelect: true}, occurrenceKey: 'case', nodeId: 'case', io: {emit: (name: string, value: unknown) => events.push([name, value])}}});
     flushSync(); (target.querySelector('button') as HTMLButtonElement).click();
     expect(events).toEqual([['select', 'project/file.txt']]);
     await unmount(component); target.remove();
@@ -70,7 +70,7 @@ describe('public AI authoring patterns', () => {
     for (const [kind, values, parts] of cases) {
       const target = document.createElement('div'); document.body.append(target);
       const props = {data: JSON.stringify(publicPatternSeedData[kind]), ...values};
-      const component = mount(PublicPattern, {target, props: {kind, props, occurrenceKey: 'parts', nodeId: 'parts', presentation: {target: name => ({'data-ui-part': name, class: `author-${name}`, style: '--authored-binding: 9px'})}}});
+      const component = mount(PublicPattern, {target, props: {kind, props, occurrenceKey: 'parts', nodeId: 'parts', presentation: {target: (name: string) => ({'data-ui-part': name, class: `author-${name}`, style: '--authored-binding: 9px'})}}});
       flushSync();
       for (const disclosure of target.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')) disclosure.click();
       flushSync();

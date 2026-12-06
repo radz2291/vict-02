@@ -188,7 +188,7 @@ it('separately witnesses a reminder in its exact scoped catalog without changing
   expect(combined.candidate.release.releaseVersion).toBe(
     approvalOnly.candidate.release.releaseVersion,
   );
-  expect(await combined.candidate.runtime.readSelection('g.unknown', '', undefined)).toEqual({
+  expect(await combined.candidate.runtime.readSelection('g.unknown', '', new AbortController().signal)).toEqual({
     state: 'unknown',
   });
   const selection = {

@@ -16,12 +16,17 @@ function authored():UiDocument {
   const seed=aiAuthoringPackage.registrations.find(item=>item.descriptor.id===aiConversationDescriptorV2.id&&item.descriptor.revision==='2')!.seed!;
   return {schema:'vict.ui-document@1',id:'ai-part-proof',revision:'1',root:seed.root,nodes:Object.fromEntries(seed.nodes.map(node=>[node.id,node])),componentDefinitions:{},styleSources:{},tokens:{},conditions:{},assets:{},localState:seed.localState??{}};
 }
+function component(doc:UiDocument,id:string) {
+  const node=doc.nodes[id];
+  if(node?.kind!=='component') throw Error('Expected component fixture: '+id);
+  return node;
+}
 describe('real AI part presentation and compatible contracts',()=>{
   it('preserves local precedence when the primary ABI target is named bubble',async()=>{
     const doc=authored();
     const descriptors=aiAuthoringDescriptors.map(descriptor=>descriptor.id==='vict.ai.message'&&descriptor.revision==='2'?{...descriptor,styleTargets:['bubble',...descriptor.styleTargets!.filter(name=>name!=='bubble')]}:descriptor);
     const implementations=aiAuthoringImplementations.map(implementation=>implementation.extensionId==='vict.ai.message'&&implementation.revision==='2'?{...implementation,styleTargets:['bubble',...implementation.styleTargets!.filter(name=>name!=='bubble')]}:implementation);
-    const source:UiDocument={...doc,styleSources:{shared:{id:'shared',declarations:[{property:'color',value:{type:'text',value:'red'}}]}},nodes:{...doc.nodes,message:{...doc.nodes.message!,props:{role:{type:'literal',value:'user'},text:{type:'literal',value:'Primary bubble'}},localStyle:[{property:'color',value:{type:'text',value:'blue'}}],partStyles:{bubble:{styleSources:['shared']}}}}};
+    const source:UiDocument={...doc,styleSources:{shared:{id:'shared',declarations:[{property:'color',value:{type:'text',value:'red'}}]}},nodes:{...doc.nodes,message:{...component(doc,'message'),props:{role:{type:'literal',value:'user'},text:{type:'literal',value:'Primary bubble'}},localStyle:[{property:'color',value:{type:'text',value:'blue'}}],partStyles:{bubble:{styleSources:['shared']}}}}};
     const compiled=compileUiDocument(source,defaultSemanticElementCatalog(),descriptors);if(!compiled.ok)throw Error(JSON.stringify(compiled));
     const host=document.createElement('div');document.body.append(host);const instance=mount(DocumentHost,{target:host,props:{plan:compiled.plan,extensionDescriptors:descriptors,extensionImplementations:implementations,localState:source.localState,dispatch:async()=>{},navigate:()=>{}}});
     try{await settle();expect(getComputedStyle(host.querySelector('[data-ui-node="message"][data-ui-part="bubble"]')!).color).toBe('blue');}finally{await unmount(instance);host.remove();}
@@ -35,7 +40,7 @@ describe('real AI part presentation and compatible contracts',()=>{
     try{await settle();expect(host.querySelector('[data-slot="bubble-content"]')?.parentElement?.getAttribute('data-variant')).toBe('muted');expect(host.querySelector('button[aria-label="Send"]')).toBeTruthy();expect(styleRulesToCss(compiled.plan,rootClassFor(compiled.plan))).not.toContain('!important');}finally{await unmount(instance);host.remove();style.remove();}
   });
   it('declares explicit application theme roles without changing unthemed source',()=>{
-    const doc=authored();const source:UiDocument={...doc,theme:{schema:'vict.ui-theme@1',roles:{surface:'#fff8e1',highlight:'#fbe9e7',highlightText:'#260e04',accent:'#00695c',accentText:'#fa1234'}},nodes:{...doc.nodes,message:{...doc.nodes.message!,props:{role:{type:'literal',value:'user'},text:{type:'literal',value:'Themed user'}}}}};
+    const doc=authored();const source:UiDocument={...doc,theme:{schema:'vict.ui-theme@1',roles:{surface:'#fff8e1',highlight:'#fbe9e7',highlightText:'#260e04',accent:'#00695c',accentText:'#fa1234'}},nodes:{...doc.nodes,message:{...component(doc,'message'),props:{role:{type:'literal',value:'user'},text:{type:'literal',value:'Themed user'}}}}};
     const compiled=compileUiDocument(source,defaultSemanticElementCatalog(),aiAuthoringDescriptors);if(!compiled.ok)throw Error(JSON.stringify(compiled));
     const css=styleRulesToCss(compiled.plan,rootClassFor(compiled.plan));expect(css).toContain('--vict-theme-surface: #fff8e1');expect(css).toContain('--vict-theme-highlight: #fbe9e7');expect(doc.theme).toBeUndefined();
   });
@@ -44,8 +49,8 @@ describe('real AI part presentation and compatible contracts',()=>{
     if(conversation.kind!=='component')throw Error('seed');
     const source:UiDocument={...doc,conditions:{wide:{id:'wide',kind:'media',query:'(min-width: 1px)'}},styleSources:{partBase:{id:'partBase',declarations:[{property:'background-color',value:{type:'text',value:'#ff0000'}}],conditionId:'wide',pseudo:'focus'}},nodes:{...doc.nodes,
       conversation:{...conversation,slots:{...conversation.slots,messages:{name:'messages',children:['message','assistant']}}},
-      message:{...doc.nodes.message!,props:{role:{type:'literal',value:'user'},text:{type:'literal',value:'User message'}},partStyles:{bubble:{styleSources:['partBase'],localStyle:[{property:'background-color',value:{type:'text',value:'#00695c'}},{property:'color',value:{type:'text',value:'#ffffff'}}]}}},
-      assistant:{...doc.nodes.message!,id:'assistant',props:{role:{type:'literal',value:'assistant'},text:{type:'literal',value:'Assistant reply'}},partStyles:{bubble:{localStyle:[{property:'background-color',value:{type:'text',value:'#e0f2f1'}},{property:'border-color',value:{type:'text',value:'#00695c'}},{property:'border-width',value:{type:'text',value:'2px'}}]}}},
+      message:{...component(doc,'message'),props:{role:{type:'literal',value:'user'},text:{type:'literal',value:'User message'}},partStyles:{bubble:{styleSources:['partBase'],localStyle:[{property:'background-color',value:{type:'text',value:'#00695c'}},{property:'color',value:{type:'text',value:'#ffffff'}}]}}},
+      assistant:{...component(doc,'message'),id:'assistant',props:{role:{type:'literal',value:'assistant'},text:{type:'literal',value:'Assistant reply'}},partStyles:{bubble:{localStyle:[{property:'background-color',value:{type:'text',value:'#e0f2f1'}},{property:'border-color',value:{type:'text',value:'#00695c'}},{property:'border-width',value:{type:'text',value:'2px'}}]}}},
       prompt:{...doc.nodes.prompt!,partStyles:{field:{localStyle:[{property:'background-color',value:{type:'text',value:'#fffde7'}}]},send:{localStyle:[{property:'background-color',value:{type:'text',value:'#00695c'}}]}}},
     }};
     const compiled=compileUiDocument(source,defaultSemanticElementCatalog(),aiAuthoringDescriptors);if(!compiled.ok)throw Error(JSON.stringify(compiled));
@@ -96,7 +101,7 @@ describe('real AI part presentation and compatible contracts',()=>{
     const doc=authored();
     const source:UiDocument={...doc,theme:{schema:'vict.ui-theme@1',roles:{surface:'#182030',text:'#fafafa',highlight:'#324050'}},nodes:{...doc.nodes,
       conversation:{...doc.nodes.conversation!,partStyles:{surface:{localStyle:[{property:'background-color',value:{type:'text',value:'#101820'}}]}}},
-      message:{...doc.nodes.message!,props:{role:{type:'literal',value:'user'},text:{type:'literal',value:'Hello'}},partStyles:{bubble:{localStyle:[{property:'background-color',value:{type:'text',value:'#324050'}}]},text:{localStyle:[{property:'color',value:{type:'text',value:'#fafafa'}}]}}},
+      message:{...component(doc,'message'),props:{role:{type:'literal',value:'user'},text:{type:'literal',value:'Hello'}},partStyles:{bubble:{localStyle:[{property:'background-color',value:{type:'text',value:'#324050'}}]},text:{localStyle:[{property:'color',value:{type:'text',value:'#fafafa'}}]}}},
       prompt:{...doc.nodes.prompt!,partStyles:{field:{localStyle:[{property:'background-color',value:{type:'text',value:'#182030'}}]},send:{localStyle:[{property:'color',value:{type:'text',value:'#fafafa'}}]}}},
     }};
     const compiled=compileUiDocument(source,defaultSemanticElementCatalog(),aiAuthoringDescriptors);expect(compiled.ok,JSON.stringify(compiled)).toBe(true);if(!compiled.ok)return;

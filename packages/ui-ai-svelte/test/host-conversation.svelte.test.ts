@@ -15,7 +15,7 @@ function message(state:NonNullable<ConversationMessage['hostTurn']>['state']='ru
     {id:'final',kind:'text',text:final},
   ],hostTurn:{state,statusText:state==='running'?'Working.':'One confirmed edit; interactions unverified.',finalTextEventIds:state==='completed'?['final']:[]}};
 }
-async function setup(messages:ConversationMessage[]){const target=document.createElement('div');document.body.append(target);instance=mount(HostConversationHarness,{target,props:{messages}});await settle();return target;}
+async function setup(messages:ConversationMessage[]){const target=document.createElement('div');document.body.append(target);const mounted=mount(HostConversationHarness,{target,props:{messages}});if(typeof mounted.update!=='function')throw Error('Missing harness update');instance=mounted as typeof instance & {update:(next:ConversationMessage[])=>void};await settle();return target;}
 describe('host lifecycle presentation without transcript loss',()=>{
   it('keeps unsupported verbose model claims intact in labeled details, never in the host evidence summary',async()=>{
     const original=message('completed');

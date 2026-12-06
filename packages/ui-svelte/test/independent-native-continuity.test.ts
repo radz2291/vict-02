@@ -4,6 +4,7 @@ import {
   compileUiDocument,
   defaultSemanticElementCatalog,
   type UiDocument,
+  type UiValue,
 } from '@victframework/ui';
 import Host from './DocumentContinuityHost.svelte';
 
@@ -53,7 +54,7 @@ it('independent: textarea preserves identity/caret across fresh equal-revision p
     props: {
       plan: compile(original),
       localState: original.localState,
-      onStateChange: (...args) => writes.push(args),
+      onStateChange: (...args: [string, UiValue]) => writes.push(args),
     },
   });
   await settle();
@@ -97,8 +98,10 @@ it('independent: textarea preserves identity/caret across fresh equal-revision p
 it('independent: a retained native handler obeys changed declarations and rejects invalid host supply', async () => {
   const target = document.createElement('div');
   document.body.append(target);
-  const original = source();
-  original.nodes.field = { ...original.nodes.field, tag: 'input' } as typeof original.nodes.field;
+  const initial = source();
+  const field = initial.nodes.field;
+  if (field?.kind !== 'element') throw Error('Expected a native field fixture');
+  const original: UiDocument = { ...initial, nodes: { ...initial.nodes, field: { ...field, tag: 'input' } } };
   const writes: unknown[] = [],
     diagnostics: { code: string }[] = [];
   const app = mount(Host, {
@@ -106,8 +109,8 @@ it('independent: a retained native handler obeys changed declarations and reject
     props: {
       plan: compile(original),
       localState: original.localState,
-      onStateChange: (...args) => writes.push(args),
-      onDiagnostic: (issue) => diagnostics.push(issue),
+      onStateChange: (...args: [string, UiValue]) => writes.push(args),
+      onDiagnostic: (issue: { code: string }) => diagnostics.push(issue),
     },
   });
   await settle();

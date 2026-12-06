@@ -53,16 +53,16 @@ describe('extended chat authoring contracts',()=>{
   });
   it('does not expose unwired message actions; enabled actions only emit typed requests',async()=>{
     const host=target(),outputs:unknown[]=[];
-    mounted.push(mount(ExtendedMessage,{target:host,props:{props:{role:'assistant',text:'A response'},nodeId:'m',occurrenceKey:'m',io:{emit:(...value)=>outputs.push(value)}}}));
+    mounted.push(mount(ExtendedMessage,{target:host,props:{props:{role:'assistant',text:'A response'},nodeId:'m',occurrenceKey:'m',io:{emit:(...value: unknown[])=>outputs.push(value)}}}));
     await settle();expect(host.querySelector('button')).toBeNull();expect(outputs).toEqual([]);
     await unmount(mounted.pop()!);
-    mounted.push(mount(ExtendedMessage,{target:host,props:{props:{role:'assistant',text:'A response',copyEnabled:true,retryEnabled:true,feedbackEnabled:true},nodeId:'m',occurrenceKey:'m',io:{emit:(...value)=>outputs.push(value)}}}));
+    mounted.push(mount(ExtendedMessage,{target:host,props:{props:{role:'assistant',text:'A response',copyEnabled:true,retryEnabled:true,feedbackEnabled:true},nodeId:'m',occurrenceKey:'m',io:{emit:(...value: unknown[])=>outputs.push(value)}}}));
     await settle();(host.querySelector('[aria-label="Retry response"]') as HTMLElement).click();(host.querySelector('[aria-label="Good response"]') as HTMLElement).click();
     expect(outputs).toEqual([['retry'],['feedbackChange','like']]);
   });
   it('renders supplied attachment metadata and emits attach/remove/send requests without mutating controlled draft',async()=>{
     const host=target(),outputs:unknown[]=[];
-    mounted.push(mount(ExtendedPromptInput,{target:host,props:{props:{value:'  Keep this draft  ',data:'{"version":1,"attachments":[{"id":"receipt","name":"receipt.txt"}]}',sendEnabled:true,attachEnabled:true,removeAttachmentEnabled:true},nodeId:'p',occurrenceKey:'p',io:{emit:(...value)=>outputs.push(value)}}}));
+    mounted.push(mount(ExtendedPromptInput,{target:host,props:{props:{value:'  Keep this draft  ',data:'{"version":1,"attachments":[{"id":"receipt","name":"receipt.txt"}]}',sendEnabled:true,attachEnabled:true,removeAttachmentEnabled:true},nodeId:'p',occurrenceKey:'p',io:{emit:(...value: unknown[])=>outputs.push(value)}}}));
     await settle();expect(host.textContent).toContain('receipt.txt');
     (host.querySelector('[aria-label="Attach files"]') as HTMLElement).click();(host.querySelector('[aria-label="Remove receipt.txt"]') as HTMLElement).click();
     host.querySelector('form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await settle();
@@ -78,7 +78,7 @@ describe('extended chat authoring contracts',()=>{
   });
   it('retains existing actual Conversation callback acceptance behavior',async()=>{
     const host=target(),sent:string[]=[];
-    mounted.push(mount(Conversation,{target:host,props:{messages:[],onSend:async(text,accepted)=>{sent.push(text);accepted?.();return {ok:true};}}}));await settle();
+    mounted.push(mount(Conversation,{target:host,props:{messages:[],onSend:async(text: string,accepted?: () => void)=>{sent.push(text);accepted?.();return {ok:true};}}}));await settle();
     const input=host.querySelector('textarea')!;input.value='Hosted send';input.dispatchEvent(new Event('input',{bubbles:true}));await settle();host.querySelector('form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await settle();
     expect(sent).toEqual(['Hosted send']);expect(input.value).toBe('');expect(host.querySelector('[role="alert"]')).toBeNull();
   });

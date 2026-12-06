@@ -6,7 +6,7 @@ import Harness from './EdgeSettingsLifetime.svelte';
 const settle=async()=>{flushSync();await Promise.resolve();flushSync();};
 for(const settingsOnly of [true,false])it(`expired settings callbacks refuse after ${settingsOnly?'settings-only':'whole-workspace'} unmount`,async()=>{
  const target=document.createElement('div');document.body.append(target);let frame!:UiScopedSlotFrame;const events:unknown[]=[];
- const app=mount(Harness,{target,props:{initial:JSON.stringify({schema:'vict.flow-graph@3',revision:0,nodeTypes:[],nodes:[],edges:[]}),record:value=>{frame=value;},emit:(...args:unknown[])=>events.push(args)}});await settle();const captured=frame;
+ const app=mount(Harness,{target,props:{initial:JSON.stringify({schema:'vict.flow-graph@3',revision:0,nodeTypes:[],nodes:[],edges:[]}),record:(value: UiScopedSlotFrame)=>{frame=value;},emit:(...args:unknown[])=>events.push(args)}});await settle();const captured=frame;
  try{
   if(settingsOnly){app.hideSettings();await settle();}else await unmount(app);
   const before=events.length;captured.onStateChange?.('color','#abc');captured.onOutput?.('reset');await settle();expect(events).toHaveLength(before);

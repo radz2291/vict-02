@@ -7,6 +7,11 @@ import { isDurableStreamKind, streamEventPayloadOf } from './control-types.js';
 import type { AgentStreamLedgerStore } from './control-types.js';
 import { awaitAgentDelivery } from './agent-delivery.js';
 
+// Omit distributes over the discriminated union so each kind retains its payload.
+type StreamPublication<Event = AgentStreamEvent> = Event extends AgentStreamEvent
+  ? Omit<Event, 'seq'> & { readonly seq?: number }
+  : never;
+
 /**
  * Stage 06B — the neutral agent-stream hub (AI-009).
  *
@@ -159,7 +164,7 @@ export class AgentStreamHub {
    * event.
    */
   async publish(
-    event: Omit<AgentStreamEvent, 'seq'> & { readonly seq?: number },
+    event: StreamPublication,
   ): Promise<AgentStreamEvent> {
     // Pre-validate the event STRUCTURE with a placeholder sequence (the
     // durable ledger assigns the authoritative monotonic sequence next).
@@ -191,7 +196,7 @@ export class AgentStreamHub {
 
   async #publishValidated(
     state: StreamState,
-    event: Omit<AgentStreamEvent, 'seq'> & { readonly seq?: number },
+    event: AgentStreamEvent,
   ): Promise<AgentStreamEvent> {
     const { seq } = await this.#ledger.appendEvent({
       streamId: event.streamId,

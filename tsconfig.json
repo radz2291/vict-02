@@ -2,6 +2,7 @@
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
+    "lib": ["ES2023"],
     "allowImportingTsExtensions": true,
     "paths": {
       "@victframework/contracts": ["./packages/contracts/src/index.ts"],

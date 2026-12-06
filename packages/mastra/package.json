@@ -25,17 +25,17 @@
     "@mastra/observability": "1.17.5",
     "@mastra/pg": "1.22.3",
     "@types/json-schema": "7.0.15",
+    "@types/pg": "8.20.0",
     "@victframework/contracts": "0.4.0-rc.1",
     "@victframework/control": "0.4.0-rc.1",
     "@victframework/kernel": "0.4.0-rc.1",
     "@victframework/runtime": "0.4.0-rc.1",
     "@victframework/sdk": "0.4.0-rc.1",
-    "@victframework/store-postgres": "0.4.0-rc.1",
     "pg": "8.22.0",
     "zod": "^3.25.76"
   },
   "devDependencies": {
-    "@types/pg": "8.20.0",
+    "@victframework/store-postgres": "0.4.0-rc.1",
     "@victframework/store-sqlite": "0.4.0-rc.1"
   },
   "engines": {

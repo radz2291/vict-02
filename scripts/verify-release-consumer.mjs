@@ -228,17 +228,21 @@ for (const [name, version] of Object.entries(recordedPackages)) {
 }
 
 // ---- 5. Strict typecheck over the full public surface -------------------------
+// Use the exact verifier tool builds in the qualification source lockfile.
+// These are consumer development probes, not additions to the release set.
+const workspaceLock = JSON.parse(readFileSync(join(repoRoot, 'package-lock.json'), 'utf8'));
+const consumerToolPins = ['typescript', '@types/node', 'esbuild'].map((name) => {
+  const tool = workspaceLock.packages?.[`node_modules/${name}`];
+  if (!tool || !/^\d+\.\d+\.\d+$/.test(tool.version) || !tool.integrity?.startsWith('sha512-')) {
+    throw Error(`Unpinned consumer verification tool: ${name}`);
+  }
+  return `${name}@${tool.version}`;
+});
 const devInstall = run(
   npm,
-  [
-    'install',
-    '--no-audit',
-    '--no-fund',
-    '--save-dev',
-    'typescript@6.0.3',
-    '@types/node@26.4.0',
-    'esbuild@0.28.2',
-  ].concat(REGISTRY_MODE ? ['--registry', PUBLIC_REGISTRY] : []),
+  ['install', '--no-audit', '--no-fund', '--save-dev', ...consumerToolPins].concat(
+    REGISTRY_MODE ? ['--registry', PUBLIC_REGISTRY] : [],
+  ),
   { cwd: consumer, capture: true },
 );
 check(devInstall.status === 0, 'consumer dev tooling installs (typescript, @types/node, esbuild)');

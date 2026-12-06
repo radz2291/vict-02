@@ -1,3 +1,4 @@
+import { resizeEntry } from './fixture-assertions.js';
 import { afterEach, expect, test, vi } from 'vitest';
 import { observeFlowCoordinateFrame } from '../src/flow-coordinate-frame.js';
 
@@ -29,7 +30,7 @@ test('fresh layout dimensions are used during resize before another RO callback 
     observer = observeFlowCoordinateFrame(root, (scale) => values.push(scale));
   try {
     callback!(
-      [{ target: root, contentRect: new DOMRect(0, 0, 760, 380) } as ResizeObserverEntry],
+      [resizeEntry(root, new DOMRect(0, 0, 760, 380))],
       {} as ResizeObserver,
     );
     root.style.width = '800px';
@@ -95,10 +96,7 @@ test.each([
       expect(values.at(-1)?.supported).toBe(true);
       callback!(
         [
-          {
-            target: root,
-            contentRect: new DOMRect(0, 0, sample.roWidth, sample.roHeight),
-          } as ResizeObserverEntry,
+          resizeEntry(root, new DOMRect(0, 0, sample.roWidth, sample.roHeight)),
         ],
         {} as ResizeObserver,
       );

@@ -1,3 +1,4 @@
+import { required } from './fixture-assertions.js';
 import { describe, expect, it } from 'vitest';
 import { mount, unmount, flushSync } from 'svelte';
 import { compileUiDocument, defaultSemanticElementCatalog, type UiDocument, type UiValue, type UiExtensionDescriptor } from '@victframework/ui';
@@ -30,8 +31,8 @@ async function open(source: UiDocument, extraDescriptors: UiExtensionDescriptor[
   const app = mount(DocumentHost, { target, props: {
     plan: compiled.plan, localState: source.localState, extensionDescriptors: installedDescriptors,
     extensionImplementations: installedImplementations, dispatch: async () => undefined, navigate: () => {},
-    onStateChange: (key, value) => writes.push([key, value]),
-    onRenderDiagnostic: issue => diagnostics.push(issue),
+    onStateChange: (key: string, value: UiValue) => writes.push([key, value]),
+    onRenderDiagnostic: (issue: unknown) => diagnostics.push(issue),
   } });
   await settle();
   return { target, writes, diagnostics, async close() { await unmount(app); target.remove(); } };
@@ -55,7 +56,7 @@ async function hosted(source: UiDocument, host: GraphEditorHost) {
   const target = document.createElement('div'); document.body.append(target);
   const writes: [string, UiValue][] = [], diagnostics: unknown[] = [];
   const app = mount(CompositionHost, { target, props: { source, host,
-    onWrite: (key, value) => writes.push([key, value]), onDiagnostic: issue => diagnostics.push(issue),
+    onWrite: (key: string, value: UiValue) => writes.push([key, value]), onDiagnostic: (issue: unknown) => diagnostics.push(issue),
   } });
   await settle();
   return { target, writes, diagnostics, supply: app.supply, async close() { await unmount(app); target.remove(); } };
@@ -68,7 +69,7 @@ async function focusSelectedNode(target:Element,id:string){
 describe('canonical application-owned graph composition', () => {
   for(const version of [1,2] as const)it(`persists accepted node keyboard movement through relabel and undo in workspace${version}`,async()=>{
     const source=version===1?compositionDocument('research'):typedCompositionDocument('research');
-    const initial=JSON.parse(String(source.localState.graph.initial));
+    const initial=JSON.parse(String(required(source.localState.graph).initial));
     const host:GraphEditorHost={historyFor:()=>undefined,presentationFor:()=>({get:()=>({viewport:{x:0,y:0,zoom:1},selection:{nodes:['source-a'],edges:[]}}),set:()=>{}})};
     const view=await hosted(source,host);
     const latest=()=>{const value=String(view.writes.findLast(([key])=>key==='graph')?.[1]);const result=version===1?parseGraph(value):parseGraphV2(value);if(!result.ok)throw Error(JSON.stringify({result,diagnostics:view.diagnostics}));return result.graph;};
@@ -99,7 +100,7 @@ describe('canonical application-owned graph composition', () => {
       const wrapper=await focusSelectedNode(view.target,'source-a');
       const event=new KeyboardEvent('keydown',{key:'ArrowRight',code:'ArrowRight',bubbles:true,cancelable:true});wrapper.dispatchEvent(event);
       expect(event.defaultPrevented).toBe(true);
-      const replacement=JSON.parse(String(source.localState.graph.initial));replacement.nodes.find((node:{id:string})=>node.id==='source-a').position={x:120,y:40};
+      const replacement=JSON.parse(String(required(source.localState.graph).initial));replacement.nodes.find((node:{id:string})=>node.id==='source-a').position={x:120,y:40};
       view.supply('graph',JSON.stringify(replacement));await settle();
       expect(view.writes.filter(([key])=>key==='graph')).toEqual([]);
       click(view.target,'Name primary source');await settle();
@@ -109,7 +110,7 @@ describe('canonical application-owned graph composition', () => {
   });
 
   it('cancels pending read-only keyboard movement and restores domain-refused geometry',async()=>{
-    const original=typedCompositionDocument('research'),workspace=original.nodes.workspace;if(workspace.kind!=='component')throw Error('Fixture');
+    const original=typedCompositionDocument('research'),workspace=required(original.nodes.workspace);if(workspace.kind!=='component')throw Error('Fixture');
     const source:UiDocument={...original,nodes:{...original.nodes,workspace:{...workspace,props:{...workspace.props,readOnly:{type:'ref',path:'state.policyReadOnly'}}}},localState:{...original.localState,policyReadOnly:{key:'policyReadOnly',type:'boolean',initial:false}}};
     const host:GraphEditorHost={historyFor:()=>undefined,presentationFor:()=>({get:()=>({viewport:{x:0,y:0,zoom:1},selection:{nodes:['source-a'],edges:[]}}),set:()=>{}}),validateV2:(_identity,graph)=>graph.nodes.find(node=>node.id==='source-a')?.position.x!==0?[{code:'PROJECT_POSITION',path:'nodes',message:'Project refused this geometry.'}]:[]};
     const view=await hosted(source,host);
@@ -127,7 +128,7 @@ describe('canonical application-owned graph composition', () => {
   });
 
   it('preserves selected node slider and button keyboard behavior without moving the graph',async()=>{
-    const original=typedCompositionDocument('media'),card=original.nodes['settings-card'];if(card.kind!=='element')throw Error('Fixture');
+    const original=typedCompositionDocument('media'),card=required(original.nodes['settings-card']);if(card.kind!=='element')throw Error('Fixture');
     const source:UiDocument={...original,nodes:{
       ...original.nodes,
       'settings-card':{...card,children:[...card.children,'settings-action']},
@@ -178,7 +179,7 @@ describe('canonical application-owned graph composition', () => {
 
   it('persists a standard catalog slider numberList through scoped graph2 state without a flow-specific adapter',async()=>{
     const source=typedCompositionDocument('media');
-    const initial=JSON.parse(String(source.localState.graph.initial));
+    const initial=JSON.parse(String(required(source.localState.graph).initial));
     const first=await open(source),isolated=await open({...source,id:'separate-typed-workspace'});
     let saved:string;
     try{
@@ -333,10 +334,12 @@ describe('canonical application-owned graph composition', () => {
 
   it('refuses app-chosen operations and undo in read-only mode even when the app leaves its buttons enabled', async () => {
     const original = compositionDocument('media'), nodes = { ...original.nodes };
-    const workspace = nodes.workspace as Extract<UiDocument['nodes'][string], { kind: 'component' }>;
+    const workspace = required(nodes.workspace);
+    if (workspace.kind !== 'component') throw Error('Fixture workspace');
     nodes.workspace = { ...workspace, props: { ...workspace.props, readOnly: { type: 'literal', value: true } } };
     for (const id of ['rename', 'undo']) {
-      const button = nodes[id] as Extract<UiDocument['nodes'][string], { kind: 'component' }>;
+      const button = required(nodes[id]);
+      if (button.kind !== 'component') throw Error('Fixture button');
       nodes[id] = { ...button, props: { ...button.props, disabled: { type: 'literal', value: false } } };
     }
     let undoCalls = 0;
@@ -413,10 +416,13 @@ describe('canonical application-owned graph composition', () => {
 
   it('removes ambiguous duplicate port handles dynamically and restores the original anchor when resolved', async () => {
     const original = compositionDocument('media'), nodes = { ...original.nodes };
-    const workspace = nodes.workspace as Extract<UiDocument['nodes'][string], { kind: 'component' }>;
+    const workspace = required(nodes.workspace);
+    if (workspace.kind !== 'component') throw Error('Fixture workspace');
     const body = workspace.slots!.body!;
     nodes.workspace = { ...workspace, slots: { ...workspace.slots, body: { ...body, scope: { ...body.scope!, conditions: { ...body.scope!.conditions, duplicate: { type: 'ref', path: 'state.expanded' } } } } } };
-    nodes['prompt-card'] = { ...nodes['prompt-card'], children: ['prompt-title', 'prompt-port', 'review', 'duplicate-toggle', 'duplicate-branch'] } as UiDocument['nodes'][string];
+    const promptCard = required(nodes['prompt-card']);
+    if (promptCard.kind !== 'element') throw Error('Fixture prompt card');
+    nodes['prompt-card'] = { ...promptCard, children: ['prompt-title', 'prompt-port', 'review', 'duplicate-toggle', 'duplicate-branch'] };
     nodes['duplicate-toggle'] = { kind: 'component', id: 'duplicate-toggle', definitionId: 'vict.catalog.switch', revision: '1', props: { label: { type: 'literal', value: 'Duplicate socket for test' }, checked: { type: 'ref', path: 'state.expanded' } }, outputs: { checkedChange: { setState: { key: 'expanded' } } } };
     nodes['duplicate-branch'] = { kind: 'conditional', id: 'duplicate-branch', branches: [{ when: 'duplicate', children: ['duplicate-port'] }] };
     nodes['duplicate-port'] = { kind: 'component', id: 'duplicate-port', definitionId: 'vict.flow.port', revision: '1', props: { id: { type: 'literal', value: 'result' } } };

@@ -325,8 +325,11 @@ describe('B-1: the real tool object exposes the captured model-facing schema', (
     expect(captured.required).toHaveLength(100);expect(Object.keys(captured.properties)).toHaveLength(100);
     expect((tool as {description:string}).description.endsWith(description)).toBe(true);
     expect(Object.isFrozen(captured)).toBe(true);expect(Object.isFrozen(captured.properties.field99)).toBe(true);expect(Object.isFrozen(captured.required)).toBe(true);
-    declared.properties.field99.description='changed after capture';
-    expect(captured.properties.field99.description).toBe('x'.repeat(1000));
+    const retainedBefore = declared.properties.field99;
+    const retainedAfter = captured.properties.field99;
+    if (retainedBefore === undefined || retainedAfter === undefined) throw Error('Missing field99');
+    retainedBefore.description='changed after capture';
+    expect(retainedAfter.description).toBe('x'.repeat(1000));
   });
   it('rejects executable/hidden/extra array members without invoking them or silently discarding data',()=>{
     let calls=0;

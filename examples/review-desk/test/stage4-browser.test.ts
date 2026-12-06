@@ -72,6 +72,7 @@ function deferred() {
 it.skipIf(!executable)(
   'CF02 S4: Review Desk uses installed VICT for the real button, daily inbox and declaration-only upgrade',
   async () => {
+    if (!executable) throw Error('Set CF02_BROWSER_EXECUTABLE for this browser proof.');
     const temp = await realpath(tmpdir());
     const dir = await mkdtemp(join(temp, 'vict-review-desk-'));
     const storage = openReviewDesk(join(dir, 'review.sqlite'));
@@ -207,6 +208,7 @@ it.skipIf(!executable)(
         catalog: createInMemoryStores().catalog,
         ids: { changesetId: ids, changesetApprovalId: ids, controlRunId: ids, auditId: ids },
         simulator: {
+          simulatorId: 'review-desk.chromium-proof',
           async simulate({ record, operationIdentities }) {
             const target = record.operations[0];
             let ok = false;

@@ -12,11 +12,11 @@ describe('canonical authored class transactions',()=>{
   let stored=source(),revision='1';const store:DocumentStorePort={load:()=>({status:'loaded',document:stored,storedRevision:revision}),save:input=>{stored=input.document;revision=input.newStoredRevision;return {ok:true,storedRevision:revision};}};
   const bridge=new EditorBridge({initial:{document:stored,storedRevision:revision},store});
   const classes=['project:heading','作品'];expect(bridge.apply(setClasses({requestId:'classes-set',nodeId:'root',classes})).ok).toBe(true);classes.push('mutated-caller');
-  expect(bridge.document.nodes.root.classes).toEqual(['project:heading','作品']);expect(bridge.document.nodes.field.classes).toEqual(['retained']);
-  expect(bridge.undo().ok).toBe(true);expect(bridge.document.nodes.root.classes).toEqual(['legacy']);expect(bridge.redo().ok).toBe(true);
-  expect(bridge.apply(setClasses({requestId:'classes-clear',nodeId:'root',classes:[]})).ok).toBe(true);expect(bridge.document.nodes.root.classes).toEqual([]);
+  expect(bridge.document.nodes.root!.classes).toEqual(['project:heading','作品']);expect(bridge.document.nodes.field!.classes).toEqual(['retained']);
+  expect(bridge.undo().ok).toBe(true);expect(bridge.document.nodes.root!.classes).toEqual(['legacy']);expect(bridge.redo().ok).toBe(true);
+  expect(bridge.apply(setClasses({requestId:'classes-clear',nodeId:'root',classes:[]})).ok).toBe(true);expect(bridge.document.nodes.root!.classes).toEqual([]);
   expect(bridge.save().ok).toBe(true);const saved=canonicalUiDocument(bridge.document).contentDigest;expect(bridge.reopen().ok).toBe(true);expect(canonicalUiDocument(bridge.document).contentDigest).toBe(saved);
-  const imported=UiEditSession.open({document:JSON.parse(JSON.stringify(bridge.document)),storedRevision:revision});expect(imported.document.nodes.root.classes).toEqual([]);expect(imported.document.nodes.field.classes).toEqual(['retained']);
+  const imported=UiEditSession.open({document:JSON.parse(JSON.stringify(bridge.document)),storedRevision:revision});expect(imported.document.nodes.root!.classes).toEqual([]);expect(imported.document.nodes.field!.classes).toEqual(['retained']);
  });
  it('rejects invalid tokens or missing targets atomically without accepting a valid earlier prefix',()=>{
   const session=UiEditSession.open({document:source(),storedRevision:'1'}),before=canonicalUiDocument(session.document).contentDigest;
@@ -25,8 +25,8 @@ describe('canonical authored class transactions',()=>{
   expect(session.applyTransaction({requestId:'missing',expectedDocumentRevision:session.workingRevision,commands:[{op:'setClasses',nodeId:'missing',classes:[]}]}).ok).toBe(false);
  });
  it('does not reinterpret historical imported class arrays during unrelated edits',()=>{
-  const doc=source();const legacy={...doc,nodes:{...doc.nodes,root:{...doc.nodes.root,classes:['historical combined entry']}}};
+  const doc=source();const legacy={...doc,nodes:{...doc.nodes,root:{...doc.nodes.root!,classes:['historical combined entry']}}};
   const session=UiEditSession.open({document:legacy,storedRevision:'1'});expect(session.applyTransaction({requestId:'unrelated',expectedDocumentRevision:session.workingRevision,commands:[{op:'setAttribute',nodeId:'field',name:'aria-label',value:'Field'}]}).ok).toBe(true);
-  expect(session.document.nodes.root.classes).toEqual(['historical combined entry']);
+  expect(session.document.nodes.root!.classes).toEqual(['historical combined entry']);
  });
 });

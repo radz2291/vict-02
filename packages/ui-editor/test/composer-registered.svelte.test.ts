@@ -43,7 +43,7 @@ describe('manual seedless registered component insertion', () => {
     const initial = source(), before = JSON.stringify(initial), bridge = bridgeFor(initial), target = document.createElement('div'); document.body.append(target);
     let inserted = '', applies = 0;
     const app = mount(Composer, { target, props: { document: initial, selectedNodeId: 'root', recipes, authoringRegistry: registry, compact: true, showArrange: false,
-      onApply: draft => { applies++; return bridge.apply(draft).ok; }, onInserted: id => { inserted = id; },
+      onApply: (draft: TransactionDraft) => { applies++; return bridge.apply(draft).ok; }, onInserted: (id: string) => { inserted = id; },
     } });
     try {
       flushSync();
@@ -67,7 +67,7 @@ describe('manual seedless registered component insertion', () => {
     const initial = source(true), hostCapabilities = ['test.host-capability'], bridge = bridgeFor(initial, hostCapabilities), target = document.createElement('div'); document.body.append(target);
     const inserted: string[] = [];
     const app = mount(Composer, { target, props: { document: initial, selectedNodeId: 'wrapper', recipes: [], authoringRegistry: registry, hostCapabilities, compact: true, showArrange: false,
-      onApply: draft => bridge.apply(draft).ok, onInserted: id => inserted.push(id),
+      onApply: (draft: TransactionDraft) => bridge.apply(draft).ok, onInserted: (id: string) => inserted.push(id),
     } });
     try {
       flushSync();
@@ -85,7 +85,7 @@ describe('manual seedless registered component insertion', () => {
     const initial = source(), before = JSON.stringify(initial), target = document.createElement('div'); document.body.append(target);
     const drafts: TransactionDraft[] = [], inserted: string[] = [];
     const app = mount(Composer, { target, props: { document: initial, selectedNodeId: 'root', recipes: [], authoringRegistry: registry, compact: true, showArrange: false,
-      onApply: draft => { drafts.push(draft); return false; }, onInserted: id => inserted.push(id),
+      onApply: (draft: TransactionDraft) => { drafts.push(draft); return false; }, onInserted: (id: string) => inserted.push(id),
     } });
     try {
       flushSync(); find(target, 'test.control')!.click(); flushSync();
@@ -123,7 +123,7 @@ describe('manual seedless registered component insertion', () => {
       const initial = { ...original, nodes }, bridge = bridgeFor(initial), target = document.createElement('div'); document.body.append(target);
       let inserted = '';
       const app = mount(Composer, { target, props: { document: initial, selectedNodeId: 'wrapper', recipes: [], authoringRegistry: registry, compact: true, showArrange: false,
-        onApply: draft => bridge.apply(draft).ok, onInserted: id => { inserted = id; },
+        onApply: (draft: TransactionDraft) => bridge.apply(draft).ok, onInserted: (id: string) => { inserted = id; },
       } });
       try {
         flushSync(); const button = find(target, 'test.part', '2');

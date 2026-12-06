@@ -1,3 +1,4 @@
+import { required } from './fixture-assertions.js';
 import { expect, it } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type { UiValue } from '@victframework/ui';
@@ -21,8 +22,8 @@ for (const version of [1, 2] as const)
       props: {
         source,
         host: { historyFor: () => undefined },
-        onWrite: (key, value) => writes.push([key, value]),
-        onDiagnostic: (issue) => diagnostics.push(issue),
+        onWrite: (key: string, value: UiValue) => writes.push([key, value]),
+        onDiagnostic: (issue: unknown) => diagnostics.push(issue),
       },
     });
     const latest = () => JSON.parse(String(writes.findLast(([key]) => key === 'graph')?.[1]));
@@ -45,7 +46,7 @@ for (const version of [1, 2] as const)
     };
     await settle();
     try {
-      const original = JSON.parse(String(source.localState.graph.initial));
+      const original = JSON.parse(String(required(source.localState.graph).initial));
       await change('first');
       const first = latest();
       app.supply('graph', JSON.stringify(first));

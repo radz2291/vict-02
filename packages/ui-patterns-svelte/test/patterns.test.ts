@@ -65,6 +65,26 @@ async function render(id: string, documentSource = source(seed(id)), store?:Medi
   await tick();
   return target;
 }
+// happy-dom Storage is a Proxy whose instance method descriptors do not
+// round-trip through spyOn/restore. Mock the restorable window getter and
+// forward every operation except the refusal under test.
+function unavailableRemoval(scope: 'localStorage' | 'sessionStorage', message: string) {
+  const storage = window[scope];
+  let refuse = false;
+  const denied = {
+    get length() { return storage.length; },
+    key: (index: number) => storage.key(index),
+    getItem: (key: string) => storage.getItem(key),
+    setItem: (key: string, value: string) => storage.setItem(key, value),
+    clear: () => storage.clear(),
+    removeItem: (key: string) => {
+      if (refuse) throw Error(message);
+      storage.removeItem(key);
+    },
+  } satisfies Storage;
+  vi.spyOn(window, scope, 'get').mockReturnValue(denied);
+  return () => { refuse = true; };
+}
 async function click(button: HTMLElement) {
   button.click();
   flushSync();
@@ -206,7 +226,7 @@ describe('registered application patterns', () => {
   });
   it('navigation activation updates the real authored selection state', async () => {
     const target = await render('vict.pattern.navigation');
-    const settings = Array.from(target.querySelectorAll('li button')).find(
+    const settings = Array.from(target.querySelectorAll<HTMLButtonElement>('li button')).find(
       (button) => button.textContent?.trim() === 'Settings',
     )!;
     await click(settings);
@@ -221,7 +241,7 @@ describe('registered application patterns', () => {
     flushSync();
     await tick();
     expect(
-      Array.from(target.querySelectorAll('li button')).map((item) => item.textContent),
+      Array.from(target.querySelectorAll<HTMLButtonElement>('li button')).map((item) => item.textContent),
     ).toEqual(['Grace Hopper']);
     input.value = 'no match';
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -276,13 +296,14 @@ describe('registered application patterns', () => {
     if (root.kind !== 'component') throw Error('Expected first-visit');
     const key = campaignKey('my-application', 'welcome-v1', '');
     dismissCampaign(localStorage, key);dismissCampaign(sessionStorage, key);
+    const refuseRemoval = unavailableRemoval('sessionStorage', 'Storage refused');
     const target = await render('vict.pattern.first-visit', {...doc, nodes: {...doc.nodes, [root.id]: {...root, props: {...root.props, scope: {type: 'literal', value: 'session'}}}}});
     const reset = [...target.querySelectorAll('button')].find(button => button.textContent === 'Reset welcome')!;
     await click(reset);
     expect(sessionStorage.getItem(key)).toBeNull();
     expect(campaignSeen(localStorage, key)).toBe(true);
     await click([...target.querySelectorAll('button')].find(button => button.textContent === 'Dismiss')!);
-    vi.spyOn(sessionStorage, 'removeItem').mockImplementation(() => {throw Error('Storage refused');});
+    refuseRemoval();
     await click(reset);
     expect(target.textContent).not.toContain('Welcome');
     expect(target.querySelector('[data-memory-status]')?.getAttribute('data-memory-status')).toBe('unavailable');
@@ -302,6 +323,7 @@ describe('registered application patterns', () => {
   it('first-visit reset emits acknowledgement and visibility only after successful scoped removal', async () => {
     const target=document.createElement('div');document.body.append(target);
     const emit=vi.fn();
+    const refuseRemoval = unavailableRemoval('localStorage', 'Denied');
     instances.push(mount(FirstVisit,{target,props:{props:{applicationId:'reset-emissions',campaignId:'welcome',allowReset:true},occurrenceKey:'reset-test',nodeId:'reset-test',io:{emit}}}));
     flushSync();await tick();
     const button=(label:string)=>[...target.querySelectorAll('button')].find(item=>item.textContent===label)!;
@@ -309,7 +331,7 @@ describe('registered application patterns', () => {
     await click(button('Reset welcome'));
     expect(emit.mock.calls).toEqual([['dismissedChange',false],['showChange',true]]);
     await click(button('Dismiss'));emit.mockClear();
-    vi.spyOn(localStorage,'removeItem').mockImplementation(()=>{throw Error('Denied');});
+    refuseRemoval();
     await click(button('Reset welcome'));
     expect(emit.mock.calls).toEqual([['memoryStatus','unavailable']]);
   });
@@ -450,7 +472,7 @@ describe('registered application patterns', () => {
       source(seed('vict.pattern.navigation', '2')),
     );
     expect(target.querySelectorAll('svg')).toHaveLength(4);
-    const settings = Array.from(target.querySelectorAll('li button')).find(
+    const settings = Array.from(target.querySelectorAll<HTMLButtonElement>('li button')).find(
       (button) => button.textContent?.trim() === 'Settings',
     )!;
     expect(settings.querySelector('[aria-hidden=true]')).not.toBeNull();

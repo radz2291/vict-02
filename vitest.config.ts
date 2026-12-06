@@ -1,6 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig } from 'vitest/config';
+import mediaProject from './packages/ui-media-svelte/vitest.config.js';
+import patternsProject from './packages/ui-patterns-svelte/vitest.config.js';
 
 const resolveFromRoot = (relative: string): string =>
   fileURLToPath(new URL(relative, import.meta.url));
@@ -54,6 +56,8 @@ export default defineConfig({
           // double-run without that guard.
           exclude: [
             'packages/ui-svelte/**',
+            'packages/ui-media-svelte/**',
+            'packages/ui-patterns-svelte/**',
             'packages/mastra/**',
             'packages/ui-editor/**/*.svelte.test.ts',
             'packages/ui-ai-svelte/**/*.svelte.test.ts',
@@ -89,6 +93,10 @@ export default defineConfig({
         resolve: { alias: aliases, conditions: ['browser'] },
         plugins: [svelte()],
       },
+      // Preserve each package's standalone DOM setup and resolver conditions.
+      // Media includes the parser's inert happy-dom resource-loading fences.
+      { ...mediaProject, test: { ...mediaProject.test, name: 'ui-media-svelte' } },
+      { ...patternsProject, test: { ...patternsProject.test, name: 'ui-patterns-svelte' } },
       {
         test: {
           name: 'integration',

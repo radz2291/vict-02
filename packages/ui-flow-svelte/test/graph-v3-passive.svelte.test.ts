@@ -12,7 +12,7 @@ it('copy, default revision, appearance projection and migration never reread raw
  const gets:string[]=[];const raw=graph();const proxy=new Proxy(raw,{get(_target,key){gets.push(String(key));throw Error('Raw property read');}});
  expect(serializeGraphV3(proxy)).toBe(JSON.stringify(raw));const copied=JSON.parse(copyGraphSelectionV3(proxy,new Proxy({nodes:[],edges:[]},{get(){throw Error('Raw selection read');}})));expect(copied.edgeDefaults).toEqual(raw.edgeDefaults);expect(copied.allowCycles).toBe(false);
  const result=applyGraphOperationsV3(proxy,[{type:'setEdgeDefaults',appearance:{width:3}}]);expect(result.ok&&result.graph.revision).toBe(5);expect(resolveGraphEdgeAppearance(proxy)).toMatchObject(raw.edgeDefaults!);
- const legacy={...raw,schema:'vict.flow-graph@2' as const};delete (legacy as Partial<GraphDocumentV3>).edgeDefaults;
+ const {edgeDefaults: _unused, ...rest}=raw;const legacy={...rest,schema:'vict.flow-graph@2' as const};
  const migrated=migrateGraphV2ToV3(new Proxy(legacy,{get(){throw Error('Raw migration read');}}));expect(migrated.ok).toBe(true);expect(gets).toEqual([]);
 });
 it('rejects sparse/symbol/accessor/prototype/cyclic and throwing-trap input without hidden execution',()=>{

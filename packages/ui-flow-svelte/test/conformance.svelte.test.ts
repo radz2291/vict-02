@@ -14,7 +14,7 @@ function source(revision: string): UiDocument {
   return {schema:'vict.ui-document@1',id:`graph-parts-${revision}`,revision:'1',root:'graph',
     nodes:{graph:{kind:'component',id:'graph',definitionId:'vict.flow.editor',revision,props:{graph:{type:'literal',value:serializeGraph(graphFixture())}},
       ...(revision === '2' ? {partStyles:{'node-body':{localStyle:[{property:'background-color',value:{type:'text',value:'#123456'}}]},toolbar:{localStyle:[{property:'padding',value:{type:'text',value:'18px'}}]}}} : {})}},
-    componentDefinitions:{},styleSources:{},tokens:{},conditions:{},assets:{}};
+    componentDefinitions:{},styleSources:{},tokens:{},conditions:{},assets:{},localState:{}};
 }
 describe('graph shared component and versioned presentation conformance',()=>{
   it('retains exact legacy contracts but excludes both revisions from new authoring without recipes',()=>{

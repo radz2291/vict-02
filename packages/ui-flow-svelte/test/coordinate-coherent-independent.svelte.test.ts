@@ -1,5 +1,6 @@
+import { resizeEntry } from './fixture-assertions.js';
 import {afterEach,expect,test,vi} from 'vitest';
-import observations from '../../../docs/studio/foundation-evidence/node-suite-stress-20261031/ancestor-scale-coordinate/coherent-independent/native-observation.json';
+import observations from '../../../docs/studio/foundation-evidence/node-suite-stress-20261031/ancestor-scale-coordinate/coherent-independent/native-observation.json' with { type: 'json' };
 import {observeFlowCoordinateFrame} from '../src/flow-coordinate-frame.js';
 
 afterEach(()=>{document.body.replaceChildren();vi.restoreAllMocks();vi.unstubAllGlobals();});
@@ -15,7 +16,7 @@ test.each(observations.frames.map((frame,index)=>({frame,index})))('captured fra
   const expected=(frame.rect.width/parseFloat(frame.computed.width)+frame.rect.height/parseFloat(frame.computed.height))/2;
   expect(seen.at(-1)).toEqual({scale:expected,supported:true});
   // Deliberately synthetic stale data. These are not measured native RO values.
-  callback!([{target:root,contentRect:new DOMRect(0,0,800.25,400.5)} as ResizeObserverEntry],{} as ResizeObserver);
+  callback!([resizeEntry(root, new DOMRect(0,0,800.25,400.5))],{} as ResizeObserver);
   expect(seen.at(-1)).toEqual({scale:expected,supported:true});
  }finally{observer.destroy();}
 });
@@ -36,6 +37,6 @@ test('measurement uses owning frame constructors and fences a delivered callback
  const observer=observeFlowCoordinateFrame(root,(scale,supported)=>seen.push({scale,supported}));
  expect(seen.at(-1)).toEqual({scale:.5,supported:true});expect(matrixReads).toBeGreaterThan(0);
  const count=seen.length;observer.destroy();
- callback!([{target:root,contentRect:new DOMRect(0,0,760,380)} as ResizeObserverEntry],{} as ResizeObserver);
+ callback!([resizeEntry(root, new DOMRect(0,0,760,380))],{} as ResizeObserver);
  expect(disconnected).toBe(1);expect(seen).toHaveLength(count);
 });

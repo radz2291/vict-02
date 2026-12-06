@@ -15,7 +15,7 @@ for (const tag of ['textarea', 'select']) it(`wires advertised native ${tag} thr
   const result=bridge.apply(wireNativeInput({requestId:`wire-${tag}`,document:bridge.document,nodeId:'field',key:'value',initial:tag==='select'?'first':'Starting text'}));
   expect(result).toMatchObject({ok:true});
   expect(bridge.document.nodes.field).toMatchObject({attributes:{value:{type:'ref',path:'state.value'}},interactions:[{on:'change',action:'setState',key:'value'}]});
-  expect(bridge.document.localState.value.type).toBe('string');
+  expect(bridge.document.localState.value!.type).toBe('string');
   expect(bridge.undo().ok).toBe(true); expect(canonicalUiDocument(bridge.document).contentDigest).toBe(before);
   expect(bridge.redo().ok).toBe(true); expect(bridge.save().ok).toBe(true);
   const saved=canonicalUiDocument(bridge.document).contentDigest;
@@ -32,14 +32,14 @@ it('wires native fields to their nearest declared slot state without adding or c
   const draft=wireNativeInput({requestId:'scope-native',document,nodeId:'field',key:'value'});
   expect(draft.commands.map(command=>command.op)).toEqual(['setAttribute','connectInteraction']);
   expect(draft.commands).toMatchObject([{name:'value',value:{type:'ref',path:'state.value'}},{interaction:{on:'change',action:'setState',key:'value'}}]);
-  expect(document.localState.value.initial).toBe('root value');
+  expect(document.localState.value!.initial).toBe('root value');
   expect(canonicalUiDocument(document).contentDigest).toBe(before);
 });
 it('refuses undeclared or mismatched scoped native state even when a matching root key exists',()=>{
   const document=scopedNativeDocument(),workspace=document.nodes.workspace;
-  if(workspace.kind!=='component')throw Error('fixture');
-  const missing={...document,nodes:{...document.nodes,workspace:{...workspace,slots:{body:{...workspace.slots!.body,scope:{schema:'vict.ui-slot-scope@1' as const,props:[],state:{}}}}}}};
+  if(workspace?.kind!=='component')throw Error('fixture');
+  const missing={...document,nodes:{...document.nodes,workspace:{...workspace,slots:{body:{...workspace.slots!.body!,scope:{schema:'vict.ui-slot-scope@1' as const,props:[],state:{}}}}}}};
   expect(()=>wireNativeInput({requestId:'missing-scope',document:missing,nodeId:'field',key:'value'})).toThrow('Declare this scoped state key');
-  const number={...document,nodes:{...document.nodes,workspace:{...workspace,slots:{body:{...workspace.slots!.body,scope:{schema:'vict.ui-slot-scope@1' as const,props:[],state:{value:{key:'value',type:'number' as const,initial:1}}}}}}}};
+  const number={...document,nodes:{...document.nodes,workspace:{...workspace,slots:{body:{...workspace.slots!.body!,scope:{schema:'vict.ui-slot-scope@1' as const,props:[],state:{value:{key:'value',type:'number' as const,initial:1}}}}}}}};
   expect(()=>wireNativeInput({requestId:'wrong-scope',document:number,nodeId:'field',key:'value'})).toThrow('different type');
 });

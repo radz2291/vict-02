@@ -15,15 +15,15 @@ async function fixture(readOnly = false) {
   child.body.append(child.adoptNode(left), child.adoptNode(right));
   const writes: string[] = [], otherWrites: string[] = [];
   const viewState = {get: () => ({viewport: {x: 0, y: 0, zoom: 1}, selection: {nodes: ['a'], edges: []}}), set: () => {}};
-  const one = mount(GraphSurface, {target: left, props: {graph: serializeGraph(graphFixture()), readOnly, viewState, ongraphchange: value => writes.push(value)}});
-  const two = mount(GraphSurface, {target: right, props: {graph: serializeGraph(graphFixture()), viewState, ongraphchange: value => otherWrites.push(value)}});
+  const one = mount(GraphSurface, {target: left, props: {graph: serializeGraph(graphFixture()), readOnly, viewState, ongraphchange: (value: string) => writes.push(value)}});
+  const two = mount(GraphSurface, {target: right, props: {graph: serializeGraph(graphFixture()), viewState, ongraphchange: (value: string) => otherWrites.push(value)}});
   cleanup.push(() => unmount(two)); cleanup.push(() => unmount(one));
   await settle();
   // Happy DOM shares constructors. After actual adoption, model the browser's
   // distinct destination prototype while retaining each target's creation realm.
   const original = Object.getOwnPropertyDescriptor(view, 'HTMLElement')!;
   Object.defineProperty(view, 'HTMLElement', {...original, value: class DestinationHTMLElement extends HTMLElement {}});
-  cleanup.push(() => Object.defineProperty(view, 'HTMLElement', original));
+  cleanup.push(() => { Object.defineProperty(view, 'HTMLElement', original); });
   const node = left.querySelector<HTMLElement>('[data-id=a]')!;
   expect(node.ownerDocument).toBe(child);
   expect(node instanceof view.HTMLElement).toBe(false);

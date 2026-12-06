@@ -1,3 +1,4 @@
+import { required } from './fixture-assertions.js';
 import { expect, test } from 'vitest';
 import { mount, unmount, flushSync } from 'svelte';
 import {
@@ -5,7 +6,6 @@ import {
   defaultSemanticElementCatalog,
   createUiAuthoringRegistry,
   type UiDocument,
-  type UiValue,
 } from '@victframework/ui';
 import DocumentHost from '../../ui-svelte/src/document/DocumentHost.svelte';
 import {
@@ -18,18 +18,18 @@ import { flowAuthoringPackage } from '../src/authoring/knowledge.js';
 import { compositionDocument, typedCompositionDocument } from './composition-fixtures.js';
 import { migrateGraphV2ToV3 } from '../src/editor/model-v3.js';
 
-const literal = (value: UiValue) => ({ type: 'literal' as const, value });
+const literal = (value: string | number | boolean) => ({ type: 'literal' as const, value });
 const settle = async () => {
   flushSync();
   await new Promise((resolve) => setTimeout(resolve, 50));
   flushSync();
 };
-function source(version: 1 | 2 | 3): UiDocument {
+function source(version: 1 | 2 | 3) {
   const document = version === 1 ? compositionDocument('media') : typedCompositionDocument('media');
   if (version === 3) {
-    const migrated = migrateGraphV2ToV3(JSON.parse(String(document.localState.graph.initial)));
+    const migrated = migrateGraphV2ToV3(JSON.parse(String(required(document.localState.graph).initial)));
     if (!migrated.ok) throw Error(JSON.stringify(migrated));
-    document.localState.graph.initial = JSON.stringify(migrated.graph);
+    required(document.localState.graph).initial = JSON.stringify(migrated.graph);
     for (const node of Object.values(document.nodes))
       if (
         node.kind === 'component' &&
@@ -142,7 +142,7 @@ test.each([
   ' #abc',
 ])('unsafe color %s is absent from markup while labels remain', async (value) => {
   const document = source(2),
-    row = document.nodes['settings-out'];
+    row = required(document.nodes['settings-out']);
   if (row.kind !== 'component') throw Error('Fixture');
   row.props = { ...row.props, color: literal(value), showType: literal(false) };
   const view = await open(document);
@@ -160,7 +160,7 @@ test.each([
 
 test('missing semantic port cannot manufacture a socket, and outside-body leaf is diagnostic only', async () => {
   const document = source(2),
-    row = document.nodes['settings-out'];
+    row = required(document.nodes['settings-out']);
   if (row.kind !== 'component') throw Error('Fixture');
   row.props = { id: literal('not-a-port') };
   const inside = await open(document);
@@ -185,8 +185,8 @@ test('missing semantic port cannot manufacture a socket, and outside-body leaf i
 
 test('conditional duplicate row unregisters on hide and affects only its own repeated body', async () => {
   const document = source(2),
-    workspace = document.nodes.workspace,
-    card = document.nodes['prompt-card'];
+    workspace = required(document.nodes.workspace),
+    card = required(document.nodes['prompt-card']);
   if (workspace.kind !== 'component' || card.kind !== 'element') throw Error('Fixture');
   workspace.slots!.body!.scope!.conditions!['duplicate-visible'] = {
     type: 'ref',

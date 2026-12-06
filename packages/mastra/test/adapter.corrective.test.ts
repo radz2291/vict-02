@@ -154,6 +154,8 @@ async function compose(options: ComposeOptions = {}): Promise<{
   const registry = new AgentProfileRegistry({ resolveCapabilityRevision: () => true });
   registry.installArtifacts(baseArtifacts(options.helperOverrides, options.guardrail));
   const base = validProfileInput();
+  if (base.turnPolicy.mode !== undefined)
+    throw Error('Corrective fixture requires a bounded policy');
   registry.registerProfile({
     ...base,
     helperTools: [

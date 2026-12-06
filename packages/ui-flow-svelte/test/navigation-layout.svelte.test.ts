@@ -1,3 +1,4 @@
+import { deferred, required } from './fixture-assertions.js';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { mount, unmount, flushSync } from 'svelte';
 import { navigationLayout, navigationFrame } from './navigation-layout-state.svelte.js';
@@ -46,7 +47,7 @@ test('initial fit waits for own engine dimensions then settles once, retaining d
     await settle();
     expect(control.fit).toHaveBeenCalledTimes(1);
     expect(settled).toHaveBeenCalledTimes(1);
-    expect(control.fit.mock.calls[0][0]).toEqual({
+    expect(required(control.fit.mock.calls[0])[0]).toEqual({
       minZoom: 0.15 * 0.321269,
       maxZoom: 1.1 * 0.321269,
       padding: 0.2,
@@ -73,7 +74,7 @@ test('initial fit waits for own engine dimensions then settles once, retaining d
 test('pending old-frame fit cannot settle a new unit frame and retries only after its dimensions arrive', async () => {
   const pending: { resolve: (value: boolean) => void; promise: Promise<boolean> }[] = [];
   control.fit.mockImplementation(() => {
-    const item = Promise.withResolvers<boolean>();
+    const item = deferred<boolean>();
     pending.push(item);
     return item.promise;
   });
@@ -90,7 +91,7 @@ test('pending old-frame fit cannot settle a new unit frame and retries only afte
     navigationFrame.expectedWidth = 368.4;
     navigationFrame.expectedHeight = 189.2;
     await settle();
-    pending[0].resolve(true);
+    required(pending[0]).resolve(true);
     await settle();
     expect(settled).not.toHaveBeenCalled();
     expect(control.fit).toHaveBeenCalledTimes(1);
@@ -98,7 +99,7 @@ test('pending old-frame fit cannot settle a new unit frame and retries only afte
     navigationLayout.height = 189;
     await settle();
     expect(control.fit).toHaveBeenCalledTimes(2);
-    pending[1].resolve(true);
+    required(pending[1]).resolve(true);
     await settle();
     expect(settled).toHaveBeenCalledTimes(1);
   } finally {
@@ -108,7 +109,7 @@ test('pending old-frame fit cannot settle a new unit frame and retries only afte
 });
 
 test('pending public fit resolution cannot settle after host teardown', async () => {
-  const pending = Promise.withResolvers<boolean>();
+  const pending = deferred<boolean>();
   control.fit.mockReturnValue(pending.promise);
   navigationLayout.width = 237;
   navigationLayout.height = 122;

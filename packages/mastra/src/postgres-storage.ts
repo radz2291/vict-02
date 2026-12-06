@@ -4,10 +4,30 @@ import { MastraCompositeStore } from '@mastra/core/storage';
 import { MemoryPG, ObservabilityPG } from '@mastra/pg';
 import type { DbClient, TxClient, QueryValues } from '@mastra/pg';
 import type { Pool, PoolClient, QueryResult } from 'pg';
-import type { HostedLease } from '@victframework/runtime';
-import type { PostgresCoordinationStore } from '@victframework/store-postgres';
+import type { HostedCoordinationStore, HostedLease } from '@victframework/runtime';
 import type { MastraThreadCoordination, MastraThreadTurnHandle } from './storage-types.js';
 import { MastraSanitizedLogger } from './safe-logger.js';
+
+/**
+ * Trusted hosting port, not app/user authority. A conforming store must use
+ * a single database transaction and connection for the thread fence, every
+ * check on any additional lease, and the Mastra SQL. Do not replace this
+ * contract with a check-before-write or a pool-level query.
+ */
+export interface MastraPostgresCoordination extends Pick<
+  HostedCoordinationStore,
+  'acquire' | 'renew' | 'release' | 'tombstone'
+> {
+  readonly pool: Pool;
+  readonly schemaName: string;
+  readonly namespace: string;
+  /** Binds the lease to async descendants; this alone provides no write fence. */
+  runWithLease<T>(lease: HostedLease, work: () => Promise<T>): Promise<T>;
+  /** Must revalidate on the supplied transaction connection. */
+  assertInTransaction(client: PoolClient, lease: HostedLease): Promise<void>;
+  /** Must fence before/after work and roll back on work or fence failure. */
+  withFence<T>(lease: HostedLease, work: (client: PoolClient) => Promise<T>): Promise<T>;
+}
 
 export class VictMastraPostgresError extends Error {
   constructor(
@@ -106,7 +126,7 @@ class FencedMastraDbClient implements DbClient {
   #closed = false;
   #closePromise?: Promise<void>;
   constructor(
-    readonly coordination: PostgresCoordinationStore,
+    readonly coordination: MastraPostgresCoordination,
     readonly scope: AsyncLocalStorage<MemoryScope>,
     readonly logger: MastraSanitizedLogger,
     readonly domain: 'memory' | 'observability',
@@ -246,7 +266,7 @@ export class HostedMastraThreadCoordinator implements MastraThreadCoordination {
   #closed = false;
   #closePromise?: Promise<void>;
   constructor(
-    readonly coordination: PostgresCoordinationStore,
+    readonly coordination: MastraPostgresCoordination,
     readonly schemaName: string,
     readonly leaseMs: number,
     readonly scope: AsyncLocalStorage<MemoryScope>,
@@ -409,7 +429,7 @@ export class HostedMastraThreadCoordinator implements MastraThreadCoordination {
 
 export interface PostgresMastraStoreOptions {
   /** Owns verified TLS, trusted credentials, bounded pool, and transactional leases. */
-  readonly coordination: PostgresCoordinationStore;
+  readonly coordination: MastraPostgresCoordination;
   /** Dedicated schema; never public, application domain, or operational tables. */
   readonly schemaName: string;
   /** Apply only in an explicit migration command; bounded requests use verify. */

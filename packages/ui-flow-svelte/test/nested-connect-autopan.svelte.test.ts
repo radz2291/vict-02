@@ -1,3 +1,4 @@
+import { required } from './fixture-assertions.js';
 import { expect, test, vi } from 'vitest';
 import { mount, unmount, flushSync } from 'svelte';
 import { XYHandle, ConnectionMode, Position, type InternalNodeBase } from '@xyflow/system';
@@ -58,11 +59,11 @@ test.each([false, true])(
     document.body.append(target);
     const app = mount(Host, {
       target,
-      props: { workspace: h.value, nested: true, retained, change: (value) => changes.push(value) },
+      props: { workspace: h.value, nested: true, retained, change: (value: string) => changes.push(value) },
     });
     await settle();
     const p = portProbe.current!;
-    const id = (p.nodes as { data: { projectHandle: (node: string, port: string) => string } }[])[0]
+    const id = required((p.nodes as { data: { projectHandle: (node: string, port: string) => string } }[])[0])
         .data.projectHandle,
       sourceId = id('a', 'out'),
       targetId = id('c', 'in');
@@ -186,7 +187,7 @@ test.each([false, true])(
       await settle();
       expect.soft(panCalls).toEqual([]);
       expect.soft(retained ? changes.length : h.calls.length).toBe(1);
-      const graph = retained ? JSON.parse(changes[0]) : h.value.graph;
+      const graph = retained ? JSON.parse(required(changes[0])) : h.value.graph;
       expect(graph.edges).toHaveLength(1);
       expect(graph.edges[0]).toMatchObject({
         source: 'a',

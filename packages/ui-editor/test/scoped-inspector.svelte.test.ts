@@ -16,13 +16,13 @@ it('shows scoped emit and only lexical scoped state choices in the manual Inspec
  await unmount(app);target.remove();
 });
 it('connects a native body input to declared node state without creating a root field',async()=>{
- const source=fixture(),field=source.nodes.field;if(field.kind!=='element')throw Error('fixture');
+ const source=fixture(),field=source.nodes.field;if(field?.kind!=='element')throw Error('fixture');
  const target=document.createElement('div');document.body.append(target);const drafts:TransactionDraft[]=[];
- const app=mount(NativeInputContent,{target,props:{document:source,node:field,references:['state.nodeValue'],referenceLabels:{},labels:{},onApply:draft=>{drafts.push(draft);return true;}}});
+ const app=mount(NativeInputContent,{target,props:{document:source,node:field,references:['state.nodeValue'],referenceLabels:{},labels:{},onApply:(draft: TransactionDraft)=>{drafts.push(draft);return true;}}});
  flushSync();
  const button=[...target.querySelectorAll<HTMLButtonElement>('button')].find(button=>button.textContent==='Connect scoped field state');expect(button).toBeDefined();button!.click();flushSync();
- expect(drafts).toHaveLength(1);expect(drafts[0].commands.map(command=>command.op)).toEqual(['setAttribute','connectInteraction']);
- expect(drafts[0].commands).toMatchObject([{value:{type:'ref',path:'state.nodeValue'}},{interaction:{key:'nodeValue'}}]);
+ expect(drafts).toHaveLength(1);expect(drafts[0]!.commands.map(command=>command.op)).toEqual(['setAttribute','connectInteraction']);
+ expect(drafts[0]!.commands).toMatchObject([{value:{type:'ref',path:'state.nodeValue'}},{interaction:{key:'nodeValue'}}]);
  expect(source.localState).not.toHaveProperty('nodeValue');
  await unmount(app);target.remove();
 });

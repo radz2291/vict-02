@@ -55,7 +55,7 @@ it('retains the live native input and focus across accepted same-document source
     props: {
       plan: plan(documentSource),
       localState: documentSource.localState,
-      onStateChange: (key, value) => {
+      onStateChange: (key: string, value: UiValue) => {
         documentSource = {
           ...documentSource,
           revision: '2',
@@ -140,8 +140,8 @@ it('expires retained component emissions on a new plan without replacing its liv
           component: Probe,
         },
       ],
-      onStateChange: (...args) => writes.push(args),
-      onDiagnostic: (issue) => diagnostics.push(issue),
+      onStateChange: (...args: [string, UiValue]) => writes.push(args),
+      onDiagnostic: (issue: { code: string }) => diagnostics.push(issue),
     },
   });
   await settle();
@@ -193,10 +193,10 @@ it('expires retained scoped channels on plan generation and refuses undeclared o
   const app = mount(ScopedProbe, {
     target,
     props: {
-      onCapture: (value) => channels.push(value),
-      onWrite: (...args) => writes.push(args),
-      onOutput: (...args) => outputs.push(args),
-      onDiagnostic: (code) => diagnostics.push(code),
+      onCapture: (value: Channels) => channels.push(value),
+      onWrite: (...args: [string, UiValue]) => writes.push(args),
+      onOutput: (...args: [string, UiValue?]) => outputs.push(args),
+      onDiagnostic: (code: string) => diagnostics.push(code),
     },
   });
   await settle();
@@ -286,7 +286,7 @@ it('discards late action results after a plan refresh even while the live DOM is
           resolve = next;
         }),
       actionState: { save: { result: 'draft' } },
-      onStateChange: (...args) => writes.push(args),
+      onStateChange: (...args: [string, UiValue]) => writes.push(args),
     },
   });
   await settle();

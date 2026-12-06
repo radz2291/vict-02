@@ -1,3 +1,4 @@
+import { required } from './fixture-assertions.js';
 import { afterEach, expect, test, vi } from 'vitest';
 import { getPointerPosition, getHandleBounds, getViewportForBounds } from '@xyflow/system';
 import {
@@ -75,8 +76,8 @@ test('public handle measurement keeps authored local coordinates after frame nor
   Object.defineProperties(handle, { offsetWidth: { value: 8 }, offsetHeight: { value: 8 } });
   const result = getHandleBounds('source', node, nodeRect, zoom, 'same-inner-id')!;
   expect(result[0]).toMatchObject({ id: 'out', nodeId: 'same-inner-id', width: 8, height: 8 });
-  expect(result[0].x).toBeCloseTo(186, 9);
-  expect(result[0].y).toBeCloseTo(51, 9);
+  expect(required(result[0]).x).toBeCloseTo(186, 9);
+  expect(required(result[0]).y).toBeCloseTo(51, 9);
 });
 
 test('own-frame measurement follows two/three ancestor scales and parent zoom changes without polling', async () => {

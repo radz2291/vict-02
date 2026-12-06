@@ -1,3 +1,4 @@
+import { required } from './fixture-assertions.js';
 import { expect, test, vi } from 'vitest';
 import { mount, unmount, flushSync } from 'svelte';
 import { compileUiDocument, defaultSemanticElementCatalog } from '@victframework/ui';
@@ -26,7 +27,7 @@ function source(
   mode: 'workspace' | 'editor' | 'canvas' = 'workspace',
 ) {
   const source = nestedCompositionDocument(),
-    graph = JSON.parse(String(source.localState.graph.initial)),
+    graph = JSON.parse(String(required(source.localState.graph).initial)),
     inner =
       mode === 'editor'
         ? compositionGraph('research')
@@ -65,29 +66,31 @@ function source(
   }
   const converted = version === 3 ? migrateGraphV2ToV3(graph) : undefined;
   if (converted && !converted.ok) throw Error(JSON.stringify(converted));
-  source.localState.graph.initial = JSON.stringify(converted?.ok ? converted.graph : graph);
+  required(source.localState.graph).initial = JSON.stringify(converted?.ok ? converted.graph : graph);
   for (const id of ['outer-workspace', 'outer-viewport']) {
-    const node = source.nodes[id];
+    const node = required(source.nodes[id]);
     if (node.kind === 'component') node.revision = String(version);
   }
   for (const node of Object.values(source.nodes))
     if (node.kind === 'component' && node.definitionId === 'vict.flow.port') {
-      node.props!.id = {
+      const props = required(node.props);
+      const port = required(props.id);
+      props.id = {
         type: 'literal',
-        value: node.props!.id.type === 'literal' && node.props!.id.value === 'source' ? 'i' : 'o',
+        value: port.type === 'literal' && port.value === 'source' ? 'i' : 'o',
       };
       if (row) {
         node.definitionId = 'vict.flow.port-row';
         node.revision = '1';
       }
     }
-  const card = source.nodes['outer-card'];
+  const card = required(source.nodes['outer-card']);
   if (card.kind !== 'element') throw Error('Fixture');
   card.children.push('outer-in', 'outer-out');
   for (const [id, port] of [
     ['outer-in', 'i'],
     ['outer-out', 'o'],
-  ])
+  ] as const)
     source.nodes[id] = {
       kind: 'component',
       id,
@@ -96,7 +99,7 @@ function source(
       props: { id: { type: 'literal', value: port } },
     };
   if (mode !== 'workspace') {
-    const component = source.nodes['inner-workspace'];
+    const component = required(source.nodes['inner-workspace']);
     if (component.kind !== 'component') throw Error('Fixture');
     if (mode === 'editor') {
       component.definitionId = 'vict.flow.editor';
@@ -177,7 +180,7 @@ test.each(cases)(
         style.textContent = compile(portRowSource, { cssHash: () => scope }).css!.code;
         document.head.append(style);
       }
-      const owners = [...target.querySelectorAll<HTMLElement>('.svelte-flow__node')].filter(
+      const owners = [...target.querySelectorAll<HTMLDivElement>('div.svelte-flow__node')].filter(
         (node) => node.dataset.id?.startsWith('outer-'),
       );
       expect(owners).toHaveLength(3);
@@ -216,7 +219,7 @@ test.each(cases)(
         )!;
         const resolved = measured.filter((handle) => handle.id === own.dataset.handleid);
         expect(resolved).toHaveLength(1);
-        expect(resolved[0].x).toBe(100);
+        expect(required(resolved[0]).x).toBe(100);
         spies.forEach((spy) => spy.mockRestore());
       }
       const ids = [...target.querySelectorAll<HTMLElement>('.svelte-flow__handle')].map(

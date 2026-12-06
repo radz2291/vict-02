@@ -1,3 +1,4 @@
+import { required } from './fixture-assertions.js';
 import {describe,it,expect} from 'vitest';
 import {mount,unmount,flushSync} from 'svelte';
 import {compileUiDocument,defaultSemanticElementCatalog,createUiAuthoringRegistry,type UiDocument,type UiValue} from '@victframework/ui';
@@ -10,7 +11,7 @@ import {typedCompositionDocument} from './composition-fixtures.js';
 import {parseGraphV2} from '../src/editor/model-v2.js';
 
 /** Coding-authored leaf regression, not actual-agent/native application evidence. */
-function source():UiDocument {
+function source() {
   const value=typedCompositionDocument('media','port-row-proof');
   for(const node of Object.values(value.nodes))if(node.kind==='component'&&node.definitionId==='vict.flow.port'){
     node.definitionId='vict.flow.port-row';node.revision='1';
@@ -24,7 +25,7 @@ async function open(documentSource:UiDocument){
   const compiled=compileUiDocument(documentSource,defaultSemanticElementCatalog(),descriptors);
   expect(compiled.ok,JSON.stringify(compiled)).toBe(true);if(!compiled.ok)throw Error('Invalid fixture');
   const target=document.createElement('div');document.body.append(target);const writes:[string,UiValue][]=[];
-  const app=mount(DocumentHost,{target,props:{plan:compiled.plan,localState:documentSource.localState,extensionDescriptors:descriptors,extensionImplementations:implementations,dispatch:async()=>undefined,navigate:()=>{},onStateChange:(key,value)=>writes.push([key,value])}});
+  const app=mount(DocumentHost,{target,props:{plan:compiled.plan,localState:documentSource.localState,extensionDescriptors:descriptors,extensionImplementations:implementations,dispatch:async()=>undefined,navigate:()=>{},onStateChange:(key: string,value: UiValue)=>writes.push([key,value])}});
   await settle();return {target,writes,async close(){await unmount(app);target.remove();}};
 }
 describe('named semantic port rows',()=>{
@@ -43,17 +44,17 @@ describe('named semantic port rows',()=>{
       expect(view.target.querySelector('[data-node-port="sampler/source"] .svelte-flow__handle')?.getAttribute('aria-label')).toBe('input Prompt: text');
       expect(view.target.querySelector<HTMLElement>('[data-node-port="sampler/result"]')?.style.getPropertyValue('--vict-port-row-color')).toBe('#14b8a6');
       const inputs=[...view.target.querySelectorAll<HTMLTextAreaElement>('textarea[aria-label="Shot prompt"]')];expect(inputs).toHaveLength(2);
-      inputs[0].value='Updated first shot';inputs[0].dispatchEvent(new Event('input',{bubbles:true}));await settle();
+      required(inputs[0]).value='Updated first shot';required(inputs[0]).dispatchEvent(new Event('input',{bubbles:true}));await settle();
       const text=[...view.writes].reverse().find(([key])=>key==='graph')?.[1];expect(typeof text).toBe('string');
       const parsed=parseGraphV2(String(text));expect(parsed.ok).toBe(true);if(!parsed.ok)throw Error('Invalid graph');
       expect(parsed.graph.nodes.find(n=>n.id==='prompt-a')?.values.text).toBe('Updated first shot');
       expect(parsed.graph.nodes.find(n=>n.id==='prompt-b')?.values.text).toBe('Dusk on the mountain');
-      expect(parsed.graph.edges).toEqual(JSON.parse(String(original.localState.graph.initial)).edges);
+      expect(parsed.graph.edges).toEqual(JSON.parse(String(required(original.localState.graph).initial)).edges);
     }finally{await view.close();}
   });
   it('opts into independent columns and name-only rows without changing saved row@1',async()=>{
-    const doc=source(),card=doc.nodes['settings-card'];if(card.kind!=='element')throw Error('Fixture');
-    const input=doc.nodes['settings-in'],output=doc.nodes['settings-out'];if(input.kind!=='component'||output.kind!=='component')throw Error('Fixture');
+    const doc=source(),card=required(doc.nodes['settings-card']);if(card.kind!=='element')throw Error('Fixture');
+    const input=required(doc.nodes['settings-in']),output=required(doc.nodes['settings-out']);if(input.kind!=='component'||output.kind!=='component')throw Error('Fixture');
     input.revision='2';output.revision='2';
     // Ordinary controls live above the two independent port stacks.
     input.slots={};output.slots={};card.children=['settings-title','steps-input','columns'];
@@ -61,8 +62,8 @@ describe('named semantic port rows',()=>{
     const view=await open(doc);try{
       const columns=view.target.querySelector('.graph-port-columns')!;expect(columns).not.toBeNull();
       const sides=columns.querySelectorAll('.graph-port-column');expect(sides).toHaveLength(2);
-      expect(sides[0].querySelector('[data-direction="input"]')).not.toBeNull();expect(sides[0].querySelector('[data-direction="output"]')).toBeNull();
-      expect(sides[1].querySelector('[data-direction="output"]')).not.toBeNull();
+      expect(required(sides[0]).querySelector('[data-direction="input"]')).not.toBeNull();expect(required(sides[0]).querySelector('[data-direction="output"]')).toBeNull();
+      expect(required(sides[1]).querySelector('[data-direction="output"]')).not.toBeNull();
       expect(columns.querySelector('.port-row-type')).toBeNull();
       expect(columns.querySelector('button.port-row-detail')?.getAttribute('aria-label')).toBe('Prompt: text');
       expect(columns.querySelector('[role="tooltip"]')?.textContent).toBe('text');
@@ -74,7 +75,7 @@ describe('named semantic port rows',()=>{
     const shown=await open(doc);try{expect(shown.target.querySelector('[data-node-port="sampler/result"] .port-row-type')?.textContent).toBe('image');}finally{await shown.close();}
   });
   it('refuses duplicate semantic anchors even across bare and labeled presentations',async()=>{
-    const documentSource=source(),card=documentSource.nodes['prompt-card'];if(card.kind!=='element')throw Error('Fixture');
+    const documentSource=source(),card=required(documentSource.nodes['prompt-card']);if(card.kind!=='element')throw Error('Fixture');
     card.children.push('duplicate-port');documentSource.nodes['duplicate-port']={kind:'component',id:'duplicate-port',definitionId:'vict.flow.port',revision:'2',props:{id:{type:'literal',value:'result'}},slots:{}};
     const view=await open(documentSource);try{
       const duplicateAlerts=[...view.target.querySelectorAll('[role="alert"]')].filter(node=>node.textContent?.startsWith('Graph port unavailable or duplicated:'));
@@ -85,7 +86,7 @@ describe('named semantic port rows',()=>{
     }finally{await view.close();}
   });
   it('keeps labels but disables connections when readonly and never emits unsafe color CSS',async()=>{
-    const documentSource=source(),workspace=documentSource.nodes.workspace,row=documentSource.nodes['settings-out'];
+    const documentSource=source(),workspace=required(documentSource.nodes.workspace),row=required(documentSource.nodes['settings-out']);
     if(workspace.kind!=='component'||row.kind!=='component')throw Error('Fixture');
     workspace.props={...workspace.props,readOnly:{type:'literal',value:true}};
     row.props={...row.props,color:{type:'literal',value:'url(https://invalid.example/paint.svg)'}};

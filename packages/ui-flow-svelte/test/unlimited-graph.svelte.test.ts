@@ -39,11 +39,14 @@ it.each([1,2] as const)('preserves default graph@%i history beyond100 and resets
   source.nodeTypes[0]!.ports=[];
   if(source.schema==='vict.flow-graph@1')source.nodeTypes[0]!.fields=source.nodeTypes[0]!.fields.slice(0,1);
   else source.nodeTypes[0]!.parameters={v0:{type:'string',default:''}};
-  const session=version===1?new GraphSession(source as GraphDocument):new GraphSessionV2(source as GraphDocumentV2);
+  function exerciseHistory<T>(session: { graph: T & { nodes: readonly { label?: string }[] }; apply(operations: { type: 'setLabel'; nodeId: string; label: string }[]): {ok: boolean}; undo(): {ok: boolean}; replace(graph:T): {ok: boolean}; canUndo:boolean; canRedo:boolean }) {
   for(let i=0;i<101;i++)expect(session.apply([{type:'setLabel',nodeId:'n0',label:`Edit ${i}`}]).ok).toBe(true);
   for(let i=0;i<101;i++)expect(session.undo().ok).toBe(true);
   expect(session.graph.nodes[0]!.label).toBe('Node 0');expect(session.canUndo).toBe(false);
   expect(session.replace(session.graph).ok).toBe(true);expect(session.canRedo).toBe(false);
+  }
+  if (source.schema==='vict.flow-graph@1') exerciseHistory<GraphDocument>(new GraphSession(source));
+  else exerciseHistory<GraphDocumentV2>(new GraphSessionV2(source));
 });
 
 it('keeps all command identities beyond128 without replay or stale/type/atomicity regressions',()=>{

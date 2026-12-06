@@ -162,6 +162,7 @@ export {
   VictMastraPostgresError,
 } from './postgres-storage.js';
 export type {
+  MastraPostgresCoordination,
   PostgresMastraStoreOptions,
   DedicatedPostgresMastraStore,
 } from './postgres-storage.js';

@@ -1,3 +1,4 @@
+import { required } from './fixture-assertions.js';
 import { expect, test, vi } from 'vitest';
 import { mount, unmount, flushSync } from 'svelte';
 import {getViewportForBounds} from '@xyflow/svelte';
@@ -74,13 +75,14 @@ test('actual authored read-only canvas fits three measured cards after its own e
     engineHeight = 380,
     ancestorScale = 0.321269;
   const observers: { callback: ResizeObserverCallback; targets: Set<Element> }[] = [];
-  const entry = (target: Element) =>
+  const entry = (target: Element): ResizeObserverEntry =>
     ({
       target,
       contentRect: new DOMRect(0, 0, target.clientWidth, target.clientHeight),
       borderBoxSize: [{ inlineSize: target.clientWidth, blockSize: target.clientHeight }],
       contentBoxSize: [{ inlineSize: target.clientWidth, blockSize: target.clientHeight }],
-    }) as ResizeObserverEntry;
+      devicePixelContentBoxSize: [],
+    });
   class ControlledObserver {
     targets = new Set<Element>();
     constructor(public callback: ResizeObserverCallback) {
@@ -176,7 +178,8 @@ test('actual authored read-only canvas fits three measured cards after its own e
     const transform = target.querySelector<HTMLElement>('.svelte-flow__viewport')!.style.transform;
     const parts = /translate\(([-\d.e]+)px,\s*([-\d.e]+)px\)\s*scale\(([-\d.e]+)\)/.exec(transform);
     expect(parts, transform).not.toBeNull();
-    const [, x, y, z] = parts!.map(Number);
+    const [, ...values] = required(parts).map(Number);
+    const [x, y, z] = [required(values[0]), required(values[1]), required(values[2])] as const;
     const originalFit=getViewportForBounds({x:40,y:40,width:820,height:54},engineWidth,engineHeight,.5*ancestorScale,2*ancestorScale,.1);
     expect(x).toBeCloseTo(originalFit.x,7);expect(y).toBeCloseTo(originalFit.y,7);expect(z).toBeCloseTo(originalFit.zoom,7);
     expect(z).toBeGreaterThan(0);
@@ -221,8 +224,8 @@ test('actual authored read-only canvas fits three measured cards after its own e
         .slice(1)
         .map(Number);
     const panned = camera();
-    expect(panned[0] - x).toBeCloseTo(30, 7);
-    expect(panned[1] - y).toBeCloseTo(10, 7);
+    expect(required(panned[0]) - x).toBeCloseTo(30, 7);
+    expect(required(panned[1]) - y).toBeCloseTo(10, 7);
     const input = target.querySelector<HTMLInputElement>('[aria-label="readonly-draft"]')!;
     input.focus();
     input.value = 'Retained native draft';
@@ -236,7 +239,7 @@ test('actual authored read-only canvas fits three measured cards after its own e
     await settle();
     const changed = camera();
     for (let index = 0; index < 3; index++)
-      expect(changed[index] / 0.5).toBeCloseTo(panned[index] / 0.321269, 7);
+      expect(required(changed[index]) / 0.5).toBeCloseTo(required(panned[index]) / 0.321269, 7);
     expect(target.querySelector('[aria-label="readonly-draft"]')).toBe(input);
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe('Retained native draft');

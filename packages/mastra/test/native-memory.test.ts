@@ -170,7 +170,7 @@ describe.skipIf(!url)('generic native memory authority and storage', () => {
         await lease.release();
       }
       const calls: string[] = [];
-      const run = async (method: 'doGenerate' | 'doStream', options: any) => {
+      const modelFor = (options: any) => {
         expect(options.temperature).toBeUndefined();
         expect(options.maxOutputTokens).toBeUndefined();
         const last = options.prompt.filter((m: any) => m.role === 'user').at(-1);
@@ -190,15 +190,48 @@ describe.skipIf(!url)('generic native memory authority and storage', () => {
             },
           },
         });
-        return fixture[method](options);
+        return fixture;
       };
+      type Generation = Awaited<ReturnType<ReturnType<typeof modelFor>['doGenerate']>>;
+      const routerUsage = (usage: Generation['usage']) => ({
+        inputTokens: usage.inputTokens.total,
+        outputTokens: usage.outputTokens.total,
+        totalTokens: usage.inputTokens.total + usage.outputTokens.total,
+        reasoningTokens: usage.outputTokens.reasoning,
+        cachedInputTokens: usage.inputTokens.cacheRead,
+      });
+      type FixtureStream = Awaited<ReturnType<ReturnType<typeof modelFor>['doStream']>>['stream'];
+      type RouterStream = Awaited<ReturnType<ModelRouterLanguageModel['doStream']>>['stream'];
+      type PartOf<Stream> = Stream extends ReadableStream<infer Part> ? Part : never;
       const fixture = Object.freeze({
         specificationVersion: 'v2' as const,
         provider: 'offline-fixture',
         modelId: 'memory-native-test',
         supportedUrls: {},
-        doGenerate: (o: any) => run('doGenerate', o),
-        doStream: (o: any) => run('doStream', o),
+        async doGenerate(options: any) {
+          const result = await modelFor(options).doGenerate(options);
+          return {
+            ...result,
+            content: [...result.content],
+            warnings: [...result.warnings],
+            usage: routerUsage(result.usage),
+          };
+        },
+        async doStream(options: any) {
+          const { stream } = await modelFor(options).doStream(options);
+          return {
+            stream: stream.pipeThrough(
+              new TransformStream<PartOf<FixtureStream>, PartOf<RouterStream>>({
+                transform(part, controller) {
+                  if (part.type === 'stream-start') controller.enqueue({ ...part, warnings: [] });
+                  else if (part.type === 'finish')
+                    controller.enqueue({ ...part, usage: routerUsage(part.usage) });
+                  else controller.enqueue(part);
+                },
+              }),
+            ),
+          };
+        },
       });
       const model =
         shape === 'frozen'
@@ -346,7 +379,7 @@ describe.skipIf(!url)('generic native memory authority and storage', () => {
                   format: 2,
                   parts: [
                     { type: 'text', text: `Original library fact in ${conversationId}.` },
-                    { type: 'reasoning', text: 'PRIVATE_CHAIN_CANARY' },
+                    { type: 'reasoning', reasoning: 'PRIVATE_CHAIN_CANARY', details: [] },
                   ],
                 },
               },
@@ -422,7 +455,20 @@ describe.skipIf(!url)('generic native memory authority and storage', () => {
       { ...capability, invoke } as never,
       {
         resolveCapability: () => capability as never,
-        invoke: (_definition, input, context) => invoke(input as Record<string, unknown>, context),
+        invoke: async (_definition, input, context) =>
+          invoke(input, {
+            runId: turnId,
+            graphId: 'source-recall-fixture',
+            graphVersion: '1',
+            capabilitySetVersion: agentProfileVersion,
+            activationVersion: 'source-activation',
+            nodeId: 'source-recall',
+            capabilityId: capability.id,
+            mode: 'normal',
+            step: 1,
+            invokedVia: 'real',
+            ...context,
+          }),
         recordInvocationIntent: (input) => turns.recordToolInvocationIntent(input),
         claimInvocationRun: (command) => ops.invocations.claimInvocationRun(command),
         settleInvocationRun: (command) => ops.invocations.settleInvocationRun(command),

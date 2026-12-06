@@ -1,3 +1,4 @@
+import { required } from './fixture-assertions.js';
 // Builder replay of reviewer fixture1563585a; execution here is not an independent verdict.
 import { expect, it } from 'vitest';
 import {
@@ -181,7 +182,7 @@ it('independent: replacement overrides, changed defaults and resets preserve val
     ]).ok,
   ).toBe(true);
   current = session.graph;
-  expect(current.edges[0].appearance).toEqual({ width: 5 });
+  expect(required(current.edges[0]).appearance).toEqual({ width: 5 });
   expect(resolveGraphEdgeAppearance(current, current.edges[0])).toMatchObject({
     color: '#123456',
     width: 5,
@@ -198,16 +199,16 @@ it('independent: replacement overrides, changed defaults and resets preserve val
     width: 1.5,
   });
   expect(session.undo().ok).toBe(true);
-  expect(session.graph.edges[0].appearance).toEqual({ width: 5 });
+  expect(required(session.graph.edges[0]).appearance).toEqual({ width: 5 });
   expect(session.redo().ok).toBe(true);
-  expect(session.graph.edges[0].appearance).toBeUndefined();
+  expect(required(session.graph.edges[0]).appearance).toBeUndefined();
   expect(session.graph.nodes).toEqual(original.nodes);
   expect(session.graph.nodeTypes).toEqual(original.nodeTypes);
 });
 
 it('independent: reconnect preserves appearance, rejects cycles and cannot smuggle appearance through old connection shape', () => {
   const original = connectedGraph();
-  original.edges[0].appearance = { route: 'orthogonal', startArrow: 'arrow', endArrow: 'closed' };
+  required(original.edges[0]).appearance = { route: 'orthogonal', startArrow: 'arrow', endArrow: 'closed' };
   const next = apply(original, [
     {
       type: 'reconnect',
@@ -215,7 +216,7 @@ it('independent: reconnect preserves appearance, rejects cycles and cannot smugg
       connection: { source: 'c', sourcePort: 'out', target: 'b', targetPort: 'in' },
     },
   ]);
-  expect(next.edges[0].appearance).toEqual(original.edges[0].appearance);
+  expect(required(next.edges[0]).appearance).toEqual(required(original.edges[0]).appearance);
   const before = serializeGraphV3(next);
   expect(
     applyGraphOperationsV3(next, [
@@ -247,7 +248,7 @@ it('independent: reconnect preserves appearance, rejects cycles and cannot smugg
 it('independent: cross-canvas paste preserves effective appearance; same-canvas duplicate retains inheritance', () => {
   const original = connectedGraph();
   original.edgeDefaults = { color: 'token:accent', width: 3, pattern: 'dash' };
-  original.edges[0].appearance = { endArrow: 'closed' };
+  required(original.edges[0]).appearance = { endArrow: 'closed' };
   const clipboard = copyGraphSelectionV3(original, { nodes: ['a', 'b'], edges: [] });
   const destination = connectedGraph();
   destination.edgeDefaults = { color: '#fff', width: 9 };

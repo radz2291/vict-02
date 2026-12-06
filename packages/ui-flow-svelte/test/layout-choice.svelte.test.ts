@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { chooseLayoutEngine, layoutGraph } from '../src/layout.js';
+import type { Edge } from '@xyflow/svelte';
+import { chooseLayoutEngine, layoutGraph, type RoutedEdgeData } from '../src/layout.js';
 
 describe('caller-owned layout choice', () => {
   it('preserves explicit and default engine choices across the former threshold', () => {
@@ -11,7 +12,7 @@ describe('caller-owned layout choice', () => {
   });
   it('actually routes all 121 nodes with ELK without changing caller data', async () => {
     const nodes = Array.from({ length: 121 }, (_, i) => ({ id: String(i), data: {}, position: { x: 0, y: 0 }, width: 80, height: 40 }));
-    const edges = nodes.slice(1).map((node, i) => ({ id: `e${i}`, source: String(i), target: node.id }));
+    const edges: Edge<RoutedEdgeData>[] = nodes.slice(1).map((node, i) => ({ id: `e${i}`, source: String(i), target: node.id }));
     const before = JSON.stringify({ nodes, edges });
     const result = await layoutGraph(nodes, edges, { engine: 'elk' });
     expect(result.engine).toBe('elk');
