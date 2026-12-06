@@ -103,6 +103,7 @@ await until(
   "document.querySelector('#current-role')?.textContent==='editor' && document.querySelector('input[name=status]')?.value===" +
     JSON.stringify(status),
 );
+await until("document.querySelector('[data-role=viewer]')");
 await val("document.querySelector('[data-role=viewer]').click()");
 await until("document.querySelector('#current-role')?.textContent==='viewer'");
 await watch();

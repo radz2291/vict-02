@@ -2,11 +2,17 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { parse } from 'yaml';
+import { REQUIRED_PLATFORM_PACKAGES } from '@victframework/scaffolder';
+import {
+  playbookRequest,
+  routedBriefs,
+} from '../examples/cf03-instruments/authoring/proof-requests.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const skill = join(root, '.agents/skills/vict-app-foundry');
@@ -83,6 +89,59 @@ const { plan } = composite.checked(fixture, nativeOptions);
 const description = application.projectApplicationDescription(plan);
 const scratch = mkdtempSync(join(tmpdir(), 'vict-foundry-contract-'));
 try {
+  const pins = join(scratch, 'release-set.json');
+  const pinPackages = [...REQUIRED_PLATFORM_PACKAGES, '@victframework/scaffolder'];
+  writeFileSync(
+    pins,
+    JSON.stringify(
+      Object.fromEntries(
+        pinPackages.map((specifier) => {
+          const matches = readdirSync(join(root, 'packages')).flatMap((folder) => {
+            let manifest;
+            try {
+              manifest = JSON.parse(
+                readFileSync(join(root, 'packages', folder, 'package.json'), 'utf8'),
+              );
+            } catch (error) {
+              if (error.code === 'ENOENT') return [];
+              throw error;
+            }
+            return manifest.name === specifier ? [manifest.version] : [];
+          });
+          assert.equal(matches.length, 1, specifier);
+          return [specifier, matches[0]];
+        }),
+      ),
+    ),
+  );
+  const request = join(scratch, 'brief.json');
+  const brief = routedBriefs[0];
+  writeFileSync(request, JSON.stringify(playbookRequest(brief)));
+  const expanded = json(scaffold, ['playbook', request]);
+  assert.ok(
+    expanded.declaration.application.routes.some((entry) => entry.path === '/' + brief.route),
+  );
+  const stagedApp = join(scratch, 'native-app');
+  const built = json(scaffold, [
+    stagedApp,
+    brief.name,
+    '--release-set',
+    pins,
+    '--host',
+    'sveltekit-sqlite@1',
+    '--playbook',
+    request,
+    '--declaration',
+    'yaml',
+    '--json',
+  ]);
+  assert.equal(built.status, 'created');
+  const manifest = parse(readFileSync(join(stagedApp, 'app.yaml'), 'utf8'));
+  assert.ok(manifest.modules.length >= 2);
+  const generated = composite.checked(stagedApp, {});
+  assert.ok(
+    generated.candidate.declaration.routes.some((entry) => entry.path === '/' + brief.route),
+  );
   const snapshot = join(scratch, 'structural.json');
   writeFileSync(snapshot, JSON.stringify(description));
   assert.ok(json(cli, ['briefing', snapshot, '--json']));
@@ -115,6 +174,7 @@ try {
     'release selected',
     'release selections',
     'release select',
+    'release publish',
     'activation select',
     'draft propose',
     'draft bind',
