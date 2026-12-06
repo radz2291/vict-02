@@ -118,7 +118,7 @@ export function compose(root: string, override?: Map<string, string>) {
       ['actions', 'action', actions],
       ['documents', 'document', uiDocuments],
     ] as const) {
-      const entries = d[name] ?? [];
+      const entries = d[name] === undefined ? [] : d[name];
       if (!Array.isArray(entries)) error(m.at([name]), 'Expected a list.');
       entries.forEach((x: unknown, j: number) => {
         if (!map(x) || typeof x.id !== 'string')

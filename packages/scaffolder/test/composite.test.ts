@@ -103,3 +103,14 @@ it('stages invalid scaffolds without leaving partial declarations', () => {
   ).toThrow(/Unexpected or invalid declaration fields/);
   expect(readdirSync(root)).toEqual([]);
 });
+
+it('reports invalid module shapes at their YAML source location', () => {
+  const root = fixture();
+  for (const [actions, reason] of [
+    [null, /dispatch\.yaml:\d+:\d+ Expected a list/],
+    [[null], /dispatch\.yaml:\d+:\d+ Invalid declaration identity/],
+  ] as const) {
+    writeFileSync(join(root, actionsFile), stringify({ id: 'dispatch', actions }));
+    expect(() => compose(root)).toThrow(reason);
+  }
+});
