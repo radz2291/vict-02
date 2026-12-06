@@ -1,0 +1,67 @@
+id: desk
+routes:
+  - id: shift.desk
+    path: /desk
+    screenId: shift.desk-screen
+    nav: { label: Shift Desk, order: 1 }
+  - id: shift.desk-record
+    path: /desk/:id
+    screenId: shift.desk-screen
+screens:
+  - id: shift.desk-screen
+    title: Shift workspace
+    layout:
+      - name: main
+        surfaces:
+          - { role: text, id: shift.status-heading, content: Edit the current shift status }
+          - { role: form, id: shift.status-form, formId: shift.form }
+actions:
+  - kind: mutation
+    id: shift.edit-desk
+    revision: '1'
+    resourceId: shift_desk
+    resourceRevision: '1'
+    op: update
+    inputContractId: shift.desk-input
+    inputContractRevision: '1'
+    outputContractId: shift.desk-row
+    outputContractRevision: '1'
+resources:
+  - schema: vict.resource@1
+    id: shift_desk
+    revision: '1'
+    identity: { key: id }
+    fields:
+      - { name: id, type: string, required: true }
+      - { name: status, type: string, required: true }
+    queries:
+      detail: {}
+    mutations:
+      - op: create
+        effect: write
+        inputContractId: shift.desk-row
+        permissions: [shift.seed]
+      - op: update
+        effect: write
+        inputContractId: shift.desk-input
+        outputContractId: shift.desk-row
+        permissions: [shift.desk.edit]
+views:
+  - viewId: shift.desk-view
+    resourceId: shift_desk
+    resourceRevision: '1'
+    fields: [id, status]
+forms:
+  - formId: shift.form
+    resourceId: shift_desk
+    resourceRevision: '1'
+    inputContractId: shift.desk-input
+    inputContractRevision: '1'
+    submitActionId: shift.edit-desk
+    fields:
+      - { name: status, label: Desk status, widget: text, required: true }
+contractRefs:
+  - { id: shift.desk-input, revision: '1' }
+  - { id: shift.desk-row, revision: '1' }
+purposes:
+  'action:shift.edit-desk': Save the current shift status through the governed desk resource.

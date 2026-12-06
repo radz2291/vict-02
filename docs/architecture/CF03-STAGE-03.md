@@ -1,0 +1,9 @@
+# CF03 Stage 03 — Declaration-native applications
+
+**Status:** implementation candidate, pending independent verification. See the [bounded handoff](../handoff/CF03-STAGE-03-HANDOFF.md) and the [ordinary-entry proof matrix](../../examples/cf03-shift-desk/README.md).
+
+Shift Desk starts a fresh two-module YAML app on the reusable native host. Its stock form uses the record route and declared resource action, and a separately authenticated UTC tick reaches the pinned native workflow. The selected workflow points to the exact declared and compiled agent profile. The fixture uses an actual offline controlled VICT/Mastra turn with the declared read capability, not a simulated grant or a live external model. Specialist parsers, SQL writes and agent provider adapters remain registered code. YAML owns composition and exact references rather than recreating those execution boundaries.
+
+The v3 plan version identifies the application plan, not the entire selected assembly. The assembly records the exact workflow activation, live profile identity, safe schedule references and generation. Installed structure remains distinct from actual schedule, agent and domain receipts. Scope is one bounded, local UTC interval producer and pinned workflow. Durable occurrence claiming prevents duplicate admission across replay/reopen/rollback; it is not a general-purpose timer service or a recovery guarantee after a process stops between claiming and dispatch.
+
+The application proves normal navigation, a real governed Save, the denial path, a declaration-only change in interval behavior, failed preparation leaving the earlier selection live, and restoring the earlier assembly under a fresh generation while retaining records. The interval read from YAML changes without changing specialist implementation. Nothing is published, deployed, or migrated.

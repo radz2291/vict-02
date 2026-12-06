@@ -1,0 +1,112 @@
+id: follow-up
+routes:
+  - id: shift.reminders
+    path: /reminders
+    screenId: shift.reminder-screen
+    nav: { label: Follow-ups, order: 2 }
+screens:
+  - id: shift.reminder-screen
+    title: Scheduled follow-ups
+    layout:
+      - name: main
+        surfaces:
+          - {
+              role: text,
+              id: shift.reminder-heading,
+              content: Follow-up reminders from the trusted clock,
+            }
+          - { role: view, id: shift.reminders-table, viewId: shift.reminder-view }
+actions:
+  - kind: capability
+    id: shift.run-follow-up
+    revision: '1'
+    capabilityId: shift.follow-up
+    capabilityRevision: '1'
+    inputContractId: shift.occurrence-input
+    inputContractRevision: '1'
+    outputContractId: shift.reminder-row
+    outputContractRevision: '1'
+resources:
+  - schema: vict.resource@1
+    id: shift_reminders
+    revision: '1'
+    identity: { key: id }
+    fields:
+      - { name: id, type: string, required: true }
+      - { name: scheduledAt, type: string, required: true }
+      - { name: status, type: string, required: true }
+    queries:
+      list: { sort: [scheduledAt] }
+    mutations:
+      - op: create
+        effect: write
+        idempotency: keyed
+        inputContractId: shift.reminder-row
+        outputContractId: shift.reminder-row
+        permissions: [shift.follow-up.run]
+views:
+  - viewId: shift.reminder-view
+    resourceId: shift_reminders
+    resourceRevision: '1'
+    fields: [scheduledAt, status]
+contractRefs:
+  - { id: shift.occurrence-input, revision: '1' }
+  - { id: shift.reminder-row, revision: '1' }
+  - { id: shift.read-desk.input, revision: '1' }
+  - { id: shift.read-desk.output, revision: '1' }
+capabilityRefs:
+  - { id: shift.follow-up, revision: '1' }
+  - { id: shift.read-desk, revision: '1' }
+workflows:
+  - id: shift.follow-up-workflow
+    revision: '1'
+    actionId: shift.run-follow-up
+    agent: { id: shift.agent, revision: '1' }
+    graph:
+      id: shift.follow-up-workflow
+      entry: follow-up
+      nodes:
+        - id: follow-up
+          capability: shift.follow-up
+          retry:
+            maxAttempts: 2
+            retryOn: [VICT_RUNTIME_CAPABILITY_THREW]
+            backoff: { kind: fixed, delayMs: 1000 }
+      edges: []
+agents:
+  - schema: vict.agent-profile@1
+    id: shift.agent
+    revision: '1'
+    instructions: { id: shift.instructions, revision: '1' }
+    modelProfile:
+      id: shift.offline
+      revision: '1'
+      routerModel: offline-fixture/deterministic-1
+      provider: offline-fixture
+    generation: {}
+    turnPolicy: { maxSteps: 5, maxToolCalls: 2, onLimit: fail-closed }
+    memoryPolicy: { id: shift.memory, revision: '1' }
+    guardrails:
+      - { id: shift.guardrail, revision: '1' }
+    helperTools: []
+    capabilities:
+      - { id: shift.read-desk, revision: '1' }
+    adapter:
+      id: '@victframework/mastra'
+      revision: '6'
+      runtimePackages:
+        '@mastra/core': '1.64.0'
+        '@mastra/memory': '1.28.2'
+        '@mastra/libsql': '1.22.3'
+        '@mastra/observability': '1.17.5'
+triggers:
+  - id: shift.follow-up-timer
+    revision: '1'
+    kind: utc-interval
+    actionId: shift.run-follow-up
+    permission: shift.clock.tick
+    producer: { id: shift.local-clock, revision: '1' }
+    intervalSeconds: 3600
+    windowSeconds: 15
+purposes:
+  'action:shift.run-follow-up': Use the declared workflow to record one shift reminder for an authorized due occurrence.

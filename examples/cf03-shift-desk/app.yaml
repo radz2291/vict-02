@@ -1,0 +1,9 @@
+format: vict-composite@1
+app:
+  id: app.cf03-shift-desk
+  name: Shift Desk
+  revision: '1'
+  composition: { navigation: sidebar }
+modules:
+  - declarations/desk.yaml
+  - declarations/follow-up.yaml

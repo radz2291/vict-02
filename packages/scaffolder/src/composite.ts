@@ -2,9 +2,34 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { LineCounter, parseDocument, stringify, visit, isNode } from 'yaml';
-import { compileApplication } from '@victframework/application';
+import {
+  compileApplication,
+  validateNativeScheduleDeclaration,
+  type NativeScheduleDeclaration,
+} from '@victframework/application';
+import type {
+  AgentProfileAuthoring,
+  ApplicationGraphDefinition,
+  FormBinding,
+  ResourceDefinition,
+  ViewBinding,
+} from '@victframework/sdk';
 const id = /^[a-z][a-z0-9.-]*$/;
 type Item = Record<string, unknown>;
+type ExactRef = { readonly id: string; readonly revision: string };
+export type CompositeWorkflow = ExactRef & {
+  readonly actionId: string;
+  readonly graph: ApplicationGraphDefinition;
+  readonly agent?: ExactRef;
+};
+export type CompositeAssembly = {
+  readonly workflows: readonly CompositeWorkflow[];
+  readonly agents: readonly AgentProfileAuthoring[];
+  readonly contractRefs: readonly ExactRef[];
+  readonly capabilityRefs: readonly ExactRef[];
+  readonly triggers: readonly CompositeTrigger[];
+};
+export type CompositeTrigger = NativeScheduleDeclaration;
 type Source = { file: string; line: number; column: number };
 type SourceSpan = Source & { endLine: number; endColumn: number };
 type Purpose = { text: string; span: SourceSpan };
@@ -40,6 +65,39 @@ function map(obj: unknown): obj is Item {
 function keys(obj: unknown, wanted: string[], s: Source): asserts obj is Item {
   if (!map(obj) || Object.keys(obj).some((k) => !wanted.includes(k)))
     error(s, 'Unexpected or invalid declaration fields.');
+}
+function exactToken(value: unknown): value is string {
+  return (
+    typeof value === 'string' && value.length <= 192 && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/.test(value)
+  );
+}
+function exactRef(value: unknown, where: Source): ExactRef {
+  keys(value, ['id', 'revision'], where);
+  if (!exactToken(value.id) || !exactToken(value.revision))
+    error(where, 'Expected an exact declaration id and revision.');
+  return { id: value.id, revision: value.revision };
+}
+function listOrEmpty(value: unknown, where: Source): readonly unknown[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) error(where, 'Expected a list.');
+  return value;
+}
+// Capture new data-only declarations without changing the older public
+// declaration arrays. The subsequent native preparation still validates all
+// profile/graph semantics against its actual registries.
+function freezeCompositeData<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value;
+  const pending: object[] = [value];
+  const seen = new Set<object>();
+  while (pending.length) {
+    const record = pending.pop()!;
+    if (seen.has(record)) continue;
+    seen.add(record);
+    for (const child of Object.values(record))
+      if (child !== null && typeof child === 'object') pending.push(child);
+    Object.freeze(record);
+  }
+  return value;
 }
 function rootFile(root: string, authoredFile: string) {
   const file = canonicalSourcePath(authoredFile);
@@ -163,6 +221,15 @@ export function compose(root: string, override?: Map<string, string>) {
     actions: Item[] = [],
     uiDocuments: Item[] = [];
   const fieldTypes: Item = Object.create(null);
+  const resourceDefinitions: ResourceDefinition[] = [];
+  const views: ViewBinding[] = [];
+  const forms: FormBinding[] = [];
+  const workflows: CompositeWorkflow[] = [];
+  const agents: AgentProfileAuthoring[] = [];
+  const contractRefs: ExactRef[] = [];
+  const capabilityRefs: ExactRef[] = [];
+  const triggers: CompositeTrigger[] = [];
+  const identities = new Map<string, SourceSpan>();
   manifest.modules.forEach((authoredFile: unknown, i: number) => {
     if (typeof authoredFile !== 'string')
       error(top.at(['modules', i]), 'Expected a project-relative .yaml file.');
@@ -179,7 +246,23 @@ export function compose(root: string, override?: Map<string, string>) {
       d = m.value;
     keys(
       d,
-      ['id', 'routes', 'screens', 'documents', 'actions', 'viewFields', 'purposes'],
+      [
+        'id',
+        'routes',
+        'screens',
+        'documents',
+        'actions',
+        'viewFields',
+        'purposes',
+        'resources',
+        'views',
+        'forms',
+        'workflows',
+        'agents',
+        'contractRefs',
+        'capabilityRefs',
+        'triggers',
+      ],
       m.at([]),
     );
     if (typeof d.id !== 'string' || !id.test(d.id) || modules.has(d.id))
@@ -227,6 +310,59 @@ export function compose(root: string, override?: Map<string, string>) {
         arr.push(x);
       });
     }
+    const moduleFields = d;
+    function addDomain(
+      name: string,
+      kind: string,
+      keyField: string,
+      accept: (item: Item, where: SourceSpan) => void,
+      versioned = true,
+    ) {
+      const declared = moduleFields[name];
+      if (declared === undefined) return;
+      if (!Array.isArray(declared)) error(m.at([name]), 'Expected a list.');
+      if (declared.length > 64) error(m.at([name]), 'Too many declarations in one module.');
+      declared.forEach((item: unknown, index: number) => {
+        const where = m.span([name, index]);
+        if (!map(item) || !exactToken(item[keyField]) || (versioned && !exactToken(item.revision)))
+          error(where, 'Expected an explicit declaration identity.');
+        const key = kind + ':' + item[keyField];
+        if (identities.has(key)) error(where, 'Duplicate ' + kind + ' declaration.');
+        identities.set(key, where);
+        source(versioned ? key + '@' + item.revision : key, where);
+        accept(item, where);
+      });
+    }
+    addDomain('resources', 'resource', 'id', (x) =>
+      resourceDefinitions.push(x as unknown as ResourceDefinition),
+    );
+    addDomain('views', 'view', 'viewId', (x) => views.push(x as unknown as ViewBinding), false);
+    addDomain('forms', 'form', 'formId', (x) => forms.push(x as unknown as FormBinding), false);
+    addDomain('contractRefs', 'contract', 'id', (x, where) =>
+      contractRefs.push(exactRef(x, where)),
+    );
+    addDomain('capabilityRefs', 'capability', 'id', (x, where) =>
+      capabilityRefs.push(exactRef(x, where)),
+    );
+    addDomain('workflows', 'workflow', 'id', (x, where) => {
+      keys(x, ['id', 'revision', 'actionId', 'graph', 'agent'], where);
+      if (x.agent !== undefined) exactRef(x.agent, where);
+      if (!exactToken(x.actionId) || !map(x.graph) || x.graph.id !== x.id)
+        error(where, 'Expected a workflow graph with the declared id and exact action.');
+      workflows.push(x as unknown as CompositeWorkflow);
+    });
+    addDomain('agents', 'agent', 'id', (x, where) => {
+      if (x.schema !== 'vict.agent-profile@1')
+        error(where, 'Expected a native vict.agent-profile@1 declaration.');
+      agents.push(x as unknown as AgentProfileAuthoring);
+    });
+    addDomain('triggers', 'trigger', 'id', (x, where) => {
+      try {
+        triggers.push(validateNativeScheduleDeclaration(x));
+      } catch {
+        error(where, 'Invalid native UTC schedule declaration.');
+      }
+    });
     if (d.viewFields !== undefined && !map(d.viewFields))
       error(m.at(['viewFields']), 'Expected view field types.');
     for (const [key, value] of Object.entries(d.viewFields ?? {})) {
@@ -275,6 +411,93 @@ export function compose(root: string, override?: Map<string, string>) {
       }
     }
   }
+  if (workflows.length > 1)
+    error(
+      identities.get('workflow:' + workflows[1]!.id)!,
+      'Only one native workflow per release is supported.',
+    );
+  if (agents.length > 1)
+    error(
+      identities.get('agent:' + agents[1]!.id)!,
+      'Only one agent profile per release is supported.',
+    );
+  if (triggers.length > 1)
+    error(
+      identities.get('trigger:' + triggers[1]!.id)!,
+      'Only one schedule per release is supported.',
+    );
+  const declaredRef = (refs: readonly ExactRef[], value: unknown, revision?: unknown) =>
+    refs.some((ref) => ref.id === value && (revision === undefined || ref.revision === revision));
+  const workflow = workflows[0];
+  if (workflow) {
+    const where = identities.get('workflow:' + workflow.id)!;
+    const action = actions.find((entry) => entry.id === workflow.actionId);
+    if (!action || action.kind !== 'capability')
+      error(where, 'Expected a declared capability action for the workflow.');
+    if (workflow.agent && !declaredRef(agents, workflow.agent.id, workflow.agent.revision))
+      error(where, 'Workflow agent must resolve to the exact declared profile.');
+    const graph = workflow.graph;
+    // The kernel owns graph semantics. This envelope verifies just the links
+    // between a feature module, its action and the authored exact registries.
+    keys(graph, ['id', 'entry', 'nodes', 'edges'], where);
+    if (
+      typeof graph.entry !== 'string' ||
+      !Array.isArray(graph.nodes) ||
+      !Array.isArray(graph.edges)
+    )
+      error(where, 'Expected a native workflow graph.');
+    const entry = graph.nodes.find((node: unknown) => map(node) && node.id === graph.entry);
+    if (
+      !map(entry) ||
+      entry.capability !== action.capabilityId ||
+      !declaredRef(capabilityRefs, action.capabilityId, action.capabilityRevision) ||
+      !declaredRef(contractRefs, action.inputContractId, action.inputContractRevision) ||
+      (action.outputContractId !== undefined &&
+        !declaredRef(contractRefs, action.outputContractId, action.outputContractRevision))
+    )
+      error(
+        where,
+        'Expected workflow entry and contracts to match the declared action and exact references.',
+      );
+    for (const node of graph.nodes) {
+      if (!map(node)) error(where, 'Expected a declared native workflow node.');
+      if (
+        (node.capability !== undefined && !declaredRef(capabilityRefs, node.capability)) ||
+        (node.input !== undefined && !declaredRef(contractRefs, node.input)) ||
+        (node.output !== undefined && !declaredRef(contractRefs, node.output))
+      )
+        error(where, 'Workflow node references must be declared exactly.');
+    }
+  }
+  for (const profile of agents) {
+    const where = identities.get('agent:' + profile.id)!;
+    for (const tool of listOrEmpty((profile as unknown as Item).capabilities, where)) {
+      const ref = exactRef(tool, where);
+      if (!declaredRef(capabilityRefs, ref.id, ref.revision))
+        error(where, 'Agent tools must have a declared exact capability reference.');
+    }
+    if (profile.structuredOutput !== undefined) {
+      keys(profile.structuredOutput, ['contract'], where);
+      const ref = exactRef(profile.structuredOutput.contract, where);
+      if (!declaredRef(contractRefs, ref.id, ref.revision))
+        error(where, 'Agent output must have a declared exact contract reference.');
+    }
+  }
+  const trigger = triggers[0];
+  if (trigger && (!workflow || trigger.actionId !== workflow.actionId))
+    error(
+      identities.get('trigger:' + trigger.id)!,
+      'Expected the exact declared workflow action for the schedule.',
+    );
+  const assembly: CompositeAssembly = freezeCompositeData({
+    workflows,
+    agents,
+    contractRefs,
+    capabilityRefs,
+    triggers,
+  });
+  freezeCompositeData(resourceDefinitions);
+
   return {
     declaration: {
       schema: 'vict.application@3',
@@ -286,24 +509,83 @@ export function compose(root: string, override?: Map<string, string>) {
       routes,
       screens,
       actions,
-      resources: [],
-      views: [],
-      forms: [],
+      resources: resourceDefinitions.map(({ id, revision }) => ({ resourceId: id, revision })),
+      views,
+      forms,
       components: [],
     },
     uiDocuments: uiDocuments.map((document) => ({ document })),
     uiViewFields: fieldTypes,
     sources,
     modules,
+    resourceDefinitions,
+    assembly,
     evidence: { files, entries: [...entries.values()] },
   };
+}
+/**
+ * Reduced local authoring evidence. Does not imply native graph/profile
+ * compilation, scheduler installation, authorization, or execution.
+ */
+export function compositeDeclarationReferences(candidate: ReturnType<typeof compose>) {
+  const identity = ({ id, revision }: ExactRef) => ({ id, revision });
+  const { assembly, declaration } = candidate;
+  const refs = {
+    resources: candidate.resourceDefinitions.map(identity),
+    views: declaration.views.map(({ viewId }) => viewId),
+    forms: declaration.forms.map(({ formId }) => formId),
+    workflows: assembly.workflows.map(({ id, revision, actionId, agent }) => ({
+      id,
+      revision,
+      actionId,
+      ...(agent ? { agent: identity(agent) } : {}),
+    })),
+    agents: assembly.agents.map(identity),
+    contracts: assembly.contractRefs.map(identity),
+    capabilities: assembly.capabilityRefs.map(identity),
+    triggers: assembly.triggers.map(({ id, revision, actionId, producer }) => ({
+      id,
+      revision,
+      actionId,
+      producer: identity(producer),
+    })),
+  };
+  return Object.values(refs).some((entries) => entries.length) ? refs : undefined;
 }
 export function checked(root: string, native: Item, override?: Map<string, string>) {
   const candidate = compose(root, override);
   const { declaration, uiDocuments, uiViewFields } = candidate;
+  const externalResources = native.resources === undefined ? [] : native.resources;
+  if (!Array.isArray(externalResources)) throw new Error('Expected a native resource catalogue.');
+  for (const resource of candidate.resourceDefinitions) {
+    if (externalResources.some((entry: unknown) => map(entry) && entry.id === resource.id))
+      error(
+        candidate.sources['resource:' + resource.id + '@' + resource.revision]!,
+        'Native resource catalogue conflicts with the module declaration.',
+      );
+  }
+  for (const [name, refs] of [
+    ['contracts', candidate.assembly.contractRefs],
+    ['capabilities', candidate.assembly.capabilityRefs],
+  ] as const) {
+    const entries = native[name];
+    for (const ref of refs) {
+      if (
+        !Array.isArray(entries) ||
+        entries.filter((x: unknown) => map(x) && x.id === ref.id && x.revision === ref.revision)
+          .length !== 1
+      )
+        error(
+          candidate.sources[
+            (name === 'contracts' ? 'contract:' : 'capability:') + ref.id + '@' + ref.revision
+          ]!,
+          'Expected one matching exact native registry entry.',
+        );
+    }
+  }
   const compiled = compileApplication({
-    resources: [],
     ...native,
+    resources: [...externalResources, ...candidate.resourceDefinitions],
     application: declaration,
     uiDocuments,
     uiViewFields,

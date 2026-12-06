@@ -80,7 +80,8 @@ if (argv[0] === 'composite' && argv[1] === 'discover') {
     const { pathToFileURL } = await import('node:url');
     const { resolve } = await import('node:path');
     const { nativeOptions, descriptors } = await import(pathToFileURL(resolve(adapterPath)).href);
-    const { scaffold, wire, checked, addModule } = await import('./composite.js');
+    const { scaffold, wire, checked, addModule, compositeDeclarationReferences } =
+      await import('./composite.js');
     const input = expectsRequest && requestPath ? readJson(requestPath) : undefined;
     const result =
       command === 'catalog'
@@ -97,11 +98,13 @@ if (argv[0] === 'composite' && argv[1] === 'discover') {
               ? wire(resolve(root), input as Record<string, unknown>, nativeOptions)
               : (() => {
                   const { candidate, sourceEvidence } = checked(resolve(root), nativeOptions);
+                  const declarationRefs = compositeDeclarationReferences(candidate);
                   return {
                     app: candidate.declaration.id,
                     sources: candidate.sources,
                     actions: candidate.declaration.actions.map((item) => item.id),
                     ...(showSourceEvidence ? { sourceEvidence } : {}),
+                    ...(declarationRefs ? { declarationRefs } : {}),
                   };
                 })();
     console.log(JSON.stringify(result));

@@ -4,6 +4,10 @@ import type { ApplicationDataAdapter } from './data.js';
 import { DescriptionError, structuralToken } from './description.js';
 import type { LocalInstallationAuthorities } from './installation-description.js';
 import { createLocalDescriptionSlot } from './local-description-slot.js';
+import {
+  readNativeApplicationAssembly,
+  type NativeApplicationAssembly,
+} from './native-application-assembly.js';
 import type { ActionResult, ApplicationRenderer, ComponentRegistry } from './renderer.js';
 import { sha256 } from './sha256.js';
 
@@ -132,6 +136,7 @@ type Binding = BindingTarget & {
     | { readonly kind: 'mutation'; readonly op: string }
   );
 type MountedHost = {
+  readonly assembly?: NativeApplicationAssembly;
   readonly plan: ApplicationPlan;
   readonly renderer: ApplicationRenderer;
   readonly componentRegistry?: ComponentRegistry;
@@ -194,6 +199,7 @@ export function createNativeApplicationHost<Context>(options: {
     const { plan, releaseManifest, deploymentRef, renderer, componentRegistry, dataAdapter } =
       mounted;
     if (!isCompiledApplicationPlan(plan)) return invalid();
+    const assembly = readNativeApplicationAssembly(mounted);
     const readSelection = mounted.runtime.readSelection.bind(mounted.runtime);
     const readActivationIdentity = mounted.runtime.readActivationIdentity.bind(mounted.runtime);
     const mutate = dataAdapter.mutate.bind(dataAdapter);
@@ -223,6 +229,12 @@ export function createNativeApplicationHost<Context>(options: {
       );
       contracts.set(contract.id, versions);
     }
+    if (
+      assembly?.contractRefs.some(
+        (ref) => !contracts.get(ref.id)?.some((registered) => registered.revision === ref.revision),
+      )
+    )
+      return invalid();
     function contract(id: string, revision?: string): Contract {
       const matches = (contracts.get(id) ?? []).filter(
         (value) => revision === undefined || value.revision === revision,
@@ -338,6 +350,17 @@ export function createNativeApplicationHost<Context>(options: {
         return invalid();
       const needed = new Set<string>();
       for (const item of effective) {
+        if (
+          assembly &&
+          (!assembly.capabilityRefs.some(
+            (ref) => ref.id === item.capability && ref.revision === item.revision,
+          ) ||
+            [item.input, item.output].some(
+              (codec) =>
+                codec !== null && !assembly.contractRefs.some((ref) => identical(codec, ref)),
+            ))
+        )
+          return invalid();
         if (!['pure', 'read', 'write'].includes(String(item.effect))) return invalid();
         if (item.authority === undefined) continue;
         const perms = record(item.authority).permissions;
@@ -421,6 +444,7 @@ export function createNativeApplicationHost<Context>(options: {
         releaseManifest,
         nativeEvidence: handle,
         host: Object.freeze({
+          ...(assembly ? { assembly } : {}),
           plan,
           renderer,
           ...(componentRegistry ? { componentRegistry } : {}),
@@ -581,9 +605,10 @@ export function createNativeApplicationHost<Context>(options: {
       const selection = slot.currentSelection();
       const host = slot.currentHost();
       if (!selection || !host) return undefined;
-      const { plan, renderer, componentRegistry } = host;
+      const { plan, renderer, componentRegistry, assembly } = host;
       return Object.freeze({
         ...selection,
+        ...(assembly ? { assembly } : {}),
         plan,
         renderer,
         ...(componentRegistry ? { componentRegistry } : {}),
