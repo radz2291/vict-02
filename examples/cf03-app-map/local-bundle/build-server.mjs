@@ -1,5 +1,5 @@
-import { basename, dirname, resolve, join } from 'node:path';
-import { readFile, writeFile, mkdir, cp } from 'node:fs/promises';
+import { resolve, join } from 'node:path';
+import { readFile, mkdir, cp } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 const repo = resolve(process.argv[2]), app = resolve(process.argv[3]);
 const source = resolve(repo, 'examples/cf03-app-map');

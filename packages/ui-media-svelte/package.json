@@ -1,6 +1,7 @@
 {
   "name": "@victframework/ui-media-svelte",
   "version": "0.4.0-rc.1",
+  "private": true,
   "type": "module",
   "description": "Reusable managed media, supplied/custom icons and inert editable vectors for canonical VICT authoring.",
   "license": "Apache-2.0 AND ISC",

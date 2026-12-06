@@ -1,6 +1,7 @@
 {
   "name": "@victframework/ui-ai-svelte",
   "version": "0.4.0-rc.1",
+  "private": true,
   "type": "module",
   "description": "VICT Svelte AI conversation presentation, derived from pinned shadcn-svelte AI Elements.",
   "license": "Apache-2.0 AND MIT",

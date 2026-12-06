@@ -6,13 +6,11 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   realpathSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
-import { resolve, join, dirname } from "node:path";
+import { resolve, join } from "node:path";
 import { tmpdir } from "node:os";
 
 const workspace = resolve(process.argv[2] ?? "../stage06-prepared");
