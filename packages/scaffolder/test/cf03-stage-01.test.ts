@@ -49,7 +49,7 @@ it('keeps both revisions scoped and follows the actual modular Send target witho
   for (const [screenId, actionId, revision, sourceFile] of [
     ['screen.inbox', 'chat.send', '1', inbox],
     ['screen.outbox', 'chat.review', '2', outbox],
-  ]) {
+  ] as const) {
     const screen = description.entities.find((entity) => entity.localId === screenId);
     const document = description.relations.find(
       ({ from, kind, to }) =>

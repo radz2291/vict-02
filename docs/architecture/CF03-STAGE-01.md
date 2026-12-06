@@ -23,3 +23,7 @@ Record file/revision and source positions from the opt-in evidence. The module-l
 For the fixture's direct node (not a reused component-definition internal), the compiled graph identifies the exact document entity and revision by the `screen → document → node` relationship. Validate that document's native render-plan source map contains one direct occurrence of that node ID, then match the versioned sidecar key. This uses no labels and does not join ambiguous or reused internals. No installed-source read API or App Map viewer integration is claimed in Stage 01.
 
 A legacy wire request still works when its document ID is unique in the chosen module. When multiple revisions share that ID, the caller must supply `documentRevision`. Refusal precedes writes. See the [Foundry composite guide](../../.agents/skills/vict-app-foundry/references/composite-yaml.md).
+
+## Compatibility challenge and correction
+
+The first independent audit held the candidate because the baseline accepted dot-prefixed module paths and the first draft rejected them. The corrected implementation normalizes safe relative spellings (including Windows-style separators) for evidence and tool lookup without rewriting manifest spelling. It preserves a single legacy alias to an in-project source, rejects duplicate or escaped targets, and keeps the existing no-link restrictions on the manifest and declarations directory for module creation. Windows-style strings are tested on Linux; native Windows qualification is not claimed.

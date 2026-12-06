@@ -19,14 +19,17 @@ const SOURCE_MAX_BYTES = 512 * 1024;
 const PURPOSE_MAX_LENGTH = 240;
 const hasUnpairedSurrogate = (text: string) => /\p{Surrogate}/u.test(text);
 
-function portableSourcePath(file: string) {
-  return (
-    file.endsWith('.yaml') &&
-    !path.posix.isAbsolute(file) &&
-    !path.win32.isAbsolute(file) &&
-    !/[\\:\p{Cc}]/u.test(file) &&
-    !file.split('/').some((part) => part === '' || part === '.' || part === '..')
-  );
+function canonicalSourcePath(file: string) {
+  const parts = file.split(/[\\/]/);
+  if (
+    !file.endsWith('.yaml') ||
+    path.posix.isAbsolute(file) ||
+    path.win32.isAbsolute(file) ||
+    /[:\p{Cc}]/u.test(file) ||
+    parts.some((part) => part === '' || part === '..')
+  )
+    throw new Error('Expected a portable project-relative .yaml file.');
+  return parts.filter((part) => part !== '.').join('/');
 }
 function error(s: Source, message: string): never {
   throw new Error(`${s.file}:${s.line}:${s.column} ${message}`);
@@ -38,23 +41,31 @@ function keys(obj: unknown, wanted: string[], s: Source): asserts obj is Item {
   if (!map(obj) || Object.keys(obj).some((k) => !wanted.includes(k)))
     error(s, 'Unexpected or invalid declaration fields.');
 }
-function rootFile(root: string, file: string) {
-  if (typeof file !== 'string' || !portableSourcePath(file))
-    throw new Error('Expected a portable project-relative .yaml file.');
+function rootFile(root: string, authoredFile: string) {
+  const file = canonicalSourcePath(authoredFile);
   let full: string;
   let rel: string;
+  let legacyLiteral: boolean;
   try {
-    full = fs.realpathSync(path.resolve(root, file));
-    rel = path.relative(fs.realpathSync(root), full);
+    const base = fs.realpathSync(root);
+    // On POSIX a literal backslash name is possible, but not portable. If an
+    // existing literal filename collides with its normalized spelling, do not
+    // silently read or overwrite a different file than an older caller meant.
+    legacyLiteral =
+      path.sep === '/' &&
+      authoredFile.includes('\\') &&
+      fs.existsSync(path.resolve(base, authoredFile));
+    full = fs.realpathSync(path.join(base, file));
+    rel = path.relative(base, full);
   } catch {
     throw new Error('Declaration source file is unavailable.');
   }
   if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel))
     throw new Error('Module resolves outside the declaration root.');
-  return full;
+  if (legacyLiteral) throw new Error('Declaration source uses an ambiguous literal path.');
+  return { file, full };
 }
-function read(root: string, file: string, override?: Map<string, string>) {
-  const full = rootFile(root, file);
+function read({ file, full }: ReturnType<typeof rootFile>, override?: Map<string, string>) {
   let bytes: Buffer;
   try {
     const stat = fs.statSync(full);
@@ -107,10 +118,16 @@ function read(root: string, file: string, override?: Map<string, string>) {
       }
     },
   });
-  return { doc, value: doc.toJS({ maxAliasCount: 0 }) as unknown, at, span, full, sha256 };
+  return { doc, value: doc.toJS({ maxAliasCount: 0 }) as unknown, at, span, file, full, sha256 };
 }
 export function compose(root: string, override?: Map<string, string>) {
-  const top = read(root, 'app.yaml', override),
+  const canonicalOverrides = new Map<string, string>();
+  for (const [name, bytes] of override ?? []) {
+    const file = canonicalSourcePath(name);
+    if (canonicalOverrides.has(file)) throw new Error('Duplicate declaration source override.');
+    canonicalOverrides.set(file, bytes);
+  }
+  const top = read(rootFile(root, 'app.yaml'), canonicalOverrides),
     manifest = top.value;
   keys(manifest, ['format', 'app', 'modules'], top.at([]));
   keys(manifest.app, ['id', 'name', 'revision', 'composition'], top.at(['app']));
@@ -146,18 +163,19 @@ export function compose(root: string, override?: Map<string, string>) {
     actions: Item[] = [],
     uiDocuments: Item[] = [];
   const fieldTypes: Item = Object.create(null);
-  manifest.modules.forEach((file: unknown, i: number) => {
-    if (typeof file !== 'string')
+  manifest.modules.forEach((authoredFile: unknown, i: number) => {
+    if (typeof authoredFile !== 'string')
       error(top.at(['modules', i]), 'Expected a project-relative .yaml file.');
-    let full: string;
+    let resolved: ReturnType<typeof rootFile>;
     try {
-      full = rootFile(root, file);
+      resolved = rootFile(root, authoredFile);
     } catch (e) {
       return error(top.at(['modules', i]), (e as Error).message);
     }
-    if (seen.has(full)) error(top.at(['modules', i]), 'Duplicate module import.');
-    seen.add(full);
-    const m = read(root, file, override),
+    if (seen.has(resolved.full)) error(top.at(['modules', i]), 'Duplicate module import.');
+    seen.add(resolved.full);
+    const m = read(resolved, canonicalOverrides),
+      { file } = m,
       d = m.value;
     keys(
       d,
@@ -439,7 +457,8 @@ export function addModule(root: string, request: Item, native: Item) {
     throw Error('Expected {file: declarations/<feature>.yaml, fragment: <module>}.');
   }
   const file = request.file as string;
-  const directory = rootFile(root, 'app.yaml');
+  const appSource = rootFile(root, 'app.yaml');
+  const directory = appSource.full;
   if (directory !== path.join(root, 'app.yaml')) throw Error('Manifest must not be a link.');
   const declarations = path.join(root, 'declarations');
   if (
@@ -447,7 +466,7 @@ export function addModule(root: string, request: Item, native: Item) {
     (fs.lstatSync(declarations).isSymbolicLink() || fs.realpathSync(declarations) !== declarations)
   )
     throw Error('Declaration directory must not be a link.');
-  const manifest = read(root, 'app.yaml');
+  const manifest = read(appSource);
   const previous = fs.readFileSync(directory);
   const installed = compose(root);
   const destination = path.join(root, file);
@@ -477,7 +496,7 @@ export function addModule(root: string, request: Item, native: Item) {
     checked(stage, native);
     if (
       !previous.equals(fs.readFileSync(directory)) ||
-      tracked.some(([name, bytes]) => !bytes.equals(fs.readFileSync(rootFile(root, name))))
+      tracked.some(([name, bytes]) => !bytes.equals(fs.readFileSync(rootFile(root, name).full)))
     ) {
       throw Error('Existing source changed during validation; retry with current source.');
     }
