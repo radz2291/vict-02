@@ -13,8 +13,13 @@ let links = 0;
 for (const file of files.filter((entry) => entry.isFile())) {
   const path = resolve(file.parentPath, file.name);
   const content = await readFile(path, 'utf8');
-  assert.doesNotMatch(content, /MyTingkap|\bRZ1\b|\.codex[\\/]skills|C:\/vhost026|Desktop[\\/]RZ/i, path);
-  if (path.endsWith('.mjs')) execFileSync(process.execPath, ['--check', path], { stdio: 'inherit' });
+  assert.doesNotMatch(
+    content,
+    /MyTingkap|\bRZ1\b|\.codex[\\/]skills|C:\/vhost026|Desktop[\\/]RZ/i,
+    path,
+  );
+  if (path.endsWith('.mjs'))
+    execFileSync(process.execPath, ['--check', path], { stdio: 'inherit' });
   if (!path.endsWith('.md')) continue;
   for (const [, link] of content.matchAll(/\]\(([^\s)]+)\)/g)) {
     if (/^(?:https?:|mailto:|#)/.test(link)) continue;
@@ -24,4 +29,6 @@ for (const file of files.filter((entry) => entry.isFile())) {
     links++;
   }
 }
-console.log(`Foundry skill: validated ${links} bundled links, metadata, portable paths and JavaScript syntax.`);
+console.log(
+  `Foundry skill: validated ${links} bundled links, metadata, portable paths and JavaScript syntax.`,
+);
