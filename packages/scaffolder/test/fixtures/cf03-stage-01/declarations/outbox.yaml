@@ -1,0 +1,44 @@
+id: outbox
+routes:
+  - id: outbox
+    path: /outbox
+    screenId: screen.outbox
+screens:
+  - id: screen.outbox
+    title: Outbox
+    uiDocument: { documentId: chat.shared, revision: '2' }
+documents:
+  - schema: vict.ui-document@1
+    id: chat.shared
+    revision: '2'
+    root: send
+    nodes:
+      send:
+        id: send
+        kind: component
+        definitionId: vict.catalog.button
+        revision: '1'
+        props:
+          label: { type: literal, value: Review }
+        outputs:
+          press:
+            invokeAction:
+              actionId: chat.review
+              input: {}
+    componentDefinitions: {}
+    styleSources: {}
+    tokens: {}
+    conditions: {}
+    assets: {}
+    localState: {}
+actions:
+  - id: chat.send
+    kind: capability
+    revision: '1'
+    capabilityId: chat.save-message
+    capabilityRevision: '1'
+    inputContractId: chat.send-input
+    inputContractRevision: '1'
+purposes:
+  'action:chat.send': Request a save through the versioned message capability.
+  'node:chat.shared@2/send': Open the local review action without claiming a runtime effect.

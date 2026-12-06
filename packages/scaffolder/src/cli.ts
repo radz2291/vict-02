@@ -65,21 +65,23 @@ if (argv[0] === 'composite' && argv[1] === 'discover') {
 } else if (argv[0] === 'composite') {
   const [, command, root, adapterPath, requestPath] = argv;
   try {
+    const expectsRequest = ['wire', 'scaffold', 'add-module'].includes(command ?? '');
+    const showSourceEvidence = command === 'check' && requestPath === '--source-evidence';
     if (
       !root ||
       !adapterPath ||
       !['catalog', 'scaffold', 'wire', 'check', 'add-module'].includes(command ?? '') ||
-      argv.length !== (['wire', 'scaffold', 'add-module'].includes(command ?? '') ? 5 : 4)
+      argv.length !== (expectsRequest || showSourceEvidence ? 5 : 4)
     ) {
       throw new Error(
-        'Usage: vict-scaffold composite <catalog|scaffold|wire|check|add-module> <project> <trusted-local-adapter.mjs> [request.json]',
+        'Usage: vict-scaffold composite <catalog|scaffold|wire|check|add-module> <project> <trusted-local-adapter.mjs> [request.json | --source-evidence on check]',
       );
     }
     const { pathToFileURL } = await import('node:url');
     const { resolve } = await import('node:path');
     const { nativeOptions, descriptors } = await import(pathToFileURL(resolve(adapterPath)).href);
     const { scaffold, wire, checked, addModule } = await import('./composite.js');
-    const input = requestPath ? readJson(requestPath) : undefined;
+    const input = expectsRequest && requestPath ? readJson(requestPath) : undefined;
     const result =
       command === 'catalog'
         ? {
@@ -94,11 +96,12 @@ if (argv[0] === 'composite' && argv[1] === 'discover') {
             : command === 'wire'
               ? wire(resolve(root), input as Record<string, unknown>, nativeOptions)
               : (() => {
-                  const { candidate } = checked(resolve(root), nativeOptions);
+                  const { candidate, sourceEvidence } = checked(resolve(root), nativeOptions);
                   return {
                     app: candidate.declaration.id,
                     sources: candidate.sources,
                     actions: candidate.declaration.actions.map((item) => item.id),
+                    ...(showSourceEvidence ? { sourceEvidence } : {}),
                   };
                 })();
     console.log(JSON.stringify(result));

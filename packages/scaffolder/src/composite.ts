@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { LineCounter, parseDocument, stringify, visit, isNode } from 'yaml';
@@ -5,6 +6,28 @@ import { compileApplication } from '@victframework/application';
 const id = /^[a-z][a-z0-9.-]*$/;
 type Item = Record<string, unknown>;
 type Source = { file: string; line: number; column: number };
+type SourceSpan = Source & { endLine: number; endColumn: number };
+type Purpose = { text: string; span: SourceSpan };
+type EvidenceEntry = { key: string; span: SourceSpan; purpose?: Purpose };
+type SourceEvidence = {
+  schema: 'vict.composite-source-evidence@1';
+  applicationVersion: string;
+  files: { file: string; sha256: string }[];
+  entries: EvidenceEntry[];
+};
+const SOURCE_MAX_BYTES = 512 * 1024;
+const PURPOSE_MAX_LENGTH = 240;
+const hasUnpairedSurrogate = (text: string) => /\p{Surrogate}/u.test(text);
+
+function portableSourcePath(file: string) {
+  return (
+    file.endsWith('.yaml') &&
+    !path.posix.isAbsolute(file) &&
+    !path.win32.isAbsolute(file) &&
+    !/[\\:\p{Cc}]/u.test(file) &&
+    !file.split('/').some((part) => part === '' || part === '.' || part === '..')
+  );
+}
 function error(s: Source, message: string): never {
   throw new Error(`${s.file}:${s.line}:${s.column} ${message}`);
 }
@@ -16,25 +39,42 @@ function keys(obj: unknown, wanted: string[], s: Source): asserts obj is Item {
     error(s, 'Unexpected or invalid declaration fields.');
 }
 function rootFile(root: string, file: string) {
-  if (
-    typeof file !== 'string' ||
-    !file.endsWith('.yaml') ||
-    path.isAbsolute(file) ||
-    file.split(/[\\/]/).some((x) => x === '..' || x === '')
-  )
-    throw new Error('Expected a project-relative .yaml file.');
-  const full = fs.realpathSync(path.resolve(root, file));
-  const rel = path.relative(fs.realpathSync(root), full);
-  if (rel.startsWith('..') || path.isAbsolute(rel))
+  if (typeof file !== 'string' || !portableSourcePath(file))
+    throw new Error('Expected a portable project-relative .yaml file.');
+  let full: string;
+  let rel: string;
+  try {
+    full = fs.realpathSync(path.resolve(root, file));
+    rel = path.relative(fs.realpathSync(root), full);
+  } catch {
+    throw new Error('Declaration source file is unavailable.');
+  }
+  if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel))
     throw new Error('Module resolves outside the declaration root.');
   return full;
 }
 function read(root: string, file: string, override?: Map<string, string>) {
   const full = rootFile(root, file);
-  if (!fs.statSync(full).isFile() || fs.statSync(full).size > 512 * 1024)
-    throw new Error('Expected a YAML file of at most 512 KiB.');
+  let bytes: Buffer;
+  try {
+    const stat = fs.statSync(full);
+    if (!stat.isFile() || stat.size > SOURCE_MAX_BYTES)
+      throw new Error('Expected a YAML file of at most 512 KiB.');
+    const pending = override?.get(file);
+    bytes = pending === undefined ? fs.readFileSync(full) : Buffer.from(pending, 'utf8');
+  } catch {
+    throw new Error('Expected a readable YAML file of at most 512 KiB.');
+  }
+  if (bytes.length > SOURCE_MAX_BYTES) throw new Error('Expected a YAML file of at most 512 KiB.');
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new Error('Expected valid UTF-8 YAML.');
+  }
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
   const lineCounter = new LineCounter();
-  const doc = parseDocument(override?.get(file) ?? fs.readFileSync(full, 'utf8'), {
+  const doc = parseDocument(text, {
     lineCounter,
     uniqueKeys: true,
     schema: 'core',
@@ -43,11 +83,16 @@ function read(root: string, file: string, override?: Map<string, string>) {
     const at = lineCounter.linePos(d.pos?.[0] ?? 0);
     error({ file, line: at.line, column: at.col } as Source, d.message.split('\n')[0] ?? d.message);
   }
-  function at(segments: (string | number)[]): Source {
+  function span(segments: (string | number)[]): SourceSpan {
     const node = doc.getIn(segments, true);
     const range = (isNode(node) ? node.range : undefined) ?? doc.contents?.range;
     const a = lineCounter.linePos(range?.[0] ?? 0);
-    return { file, line: a.line, column: a.col };
+    const b = lineCounter.linePos(range?.[1] ?? 0);
+    return { file, line: a.line, column: a.col, endLine: b.line, endColumn: b.col };
+  }
+  function at(segments: (string | number)[]): Source {
+    const { line, column } = span(segments);
+    return { file, line, column };
   }
   // No tags, aliases or merge semantics in the pilot.
   visit(doc, {
@@ -62,7 +107,7 @@ function read(root: string, file: string, override?: Map<string, string>) {
       }
     },
   });
-  return { doc, value: doc.toJS({ maxAliasCount: 0 }) as unknown, at, full };
+  return { doc, value: doc.toJS({ maxAliasCount: 0 }) as unknown, at, span, full, sha256 };
 }
 export function compose(root: string, override?: Map<string, string>) {
   const top = read(root, 'app.yaml', override),
@@ -82,19 +127,25 @@ export function compose(root: string, override?: Map<string, string>) {
     error(top.at([]), 'Invalid composite manifest.');
   const seen = new Set<string>(),
     modules = new Map<string, { file: string; loaded: ReturnType<typeof read> }>();
-  const sources: Record<string, Source> = {};
+  const sources: Record<string, Source> = Object.create(null);
+  const entries = new Map<string, EvidenceEntry>();
+  const legacyKeys = new Map<string, Source | null>();
+  function alias(key: string, location: Source) {
+    legacyKeys.set(key, legacyKeys.has(key) ? null : location);
+  }
+  const files = [{ file: 'app.yaml', sha256: top.sha256 }];
+  function record(key: string, span: SourceSpan, publish = true) {
+    const { file, line, column } = span;
+    if (entries.has(key)) error(span, 'Duplicate source identity ' + key + '.');
+    entries.set(key, { key, span });
+    if (publish) sources[key] = { file, line, column };
+  }
+  record('application:' + manifest.app.id, top.span(['app']), false);
   const routes: Item[] = [],
     screens: Item[] = [],
     actions: Item[] = [],
     uiDocuments: Item[] = [];
   const fieldTypes: Item = Object.create(null);
-  function add(kind: string, key: string, value: Item, arr: Item[], s: Source) {
-    if (!map(value) || typeof key !== 'string' || !id.test(key.split('@')[0] ?? ''))
-      error(s, 'Invalid declaration identity.');
-    if (sources[kind + ':' + key]) error(s, 'Duplicate ' + kind + ' ' + key + '.');
-    sources[kind + ':' + key] = s;
-    arr.push(value);
-  }
   manifest.modules.forEach((file: unknown, i: number) => {
     if (typeof file !== 'string')
       error(top.at(['modules', i]), 'Expected a project-relative .yaml file.');
@@ -108,10 +159,20 @@ export function compose(root: string, override?: Map<string, string>) {
     seen.add(full);
     const m = read(root, file, override),
       d = m.value;
-    keys(d, ['id', 'routes', 'screens', 'documents', 'actions', 'viewFields'], m.at([]));
+    keys(
+      d,
+      ['id', 'routes', 'screens', 'documents', 'actions', 'viewFields', 'purposes'],
+      m.at([]),
+    );
     if (typeof d.id !== 'string' || !id.test(d.id) || modules.has(d.id))
       error(m.at(['id']), 'Invalid or duplicate module ID.');
     modules.set(d.id, { file, loaded: m });
+    files.push({ file, sha256: m.sha256 });
+    const scoped = new Set<string>();
+    function source(key: string, span: SourceSpan) {
+      record(key, span);
+      scoped.add(key);
+    }
     for (const [name, kind, arr] of [
       ['routes', 'route', routes],
       ['screens', 'screen', screens],
@@ -121,14 +182,31 @@ export function compose(root: string, override?: Map<string, string>) {
       const entries = d[name] === undefined ? [] : d[name];
       if (!Array.isArray(entries)) error(m.at([name]), 'Expected a list.');
       entries.forEach((x: unknown, j: number) => {
-        if (!map(x) || typeof x.id !== 'string')
+        if (!map(x) || typeof x.id !== 'string' || !id.test(x.id.split('@')[0] ?? ''))
           error(m.at([name, j]), 'Invalid declaration identity.');
-        add(kind, name === 'documents' ? x.id + '@' + x.revision : x.id, x, arr, m.at([name, j]));
         if (name === 'documents') {
+          if (typeof x.revision !== 'string' || !x.revision || hasUnpairedSurrogate(x.revision))
+            error(m.at([name, j, 'revision']), 'Expected an explicit document revision.');
+          if (hasUnpairedSurrogate(x.id))
+            error(m.at([name, j, 'id']), 'Invalid document identity.');
+          const versioned = encodeURIComponent(x.id) + '@' + encodeURIComponent(x.revision);
+          source(kind + ':' + versioned, m.span([name, j]));
+          alias(kind + ':' + x.id + '@' + x.revision, m.at([name, j]));
           if (!map(x.nodes)) error(m.at([name, j, 'nodes']), 'Expected document nodes.');
-          for (const key of Object.keys(x.nodes))
-            sources['node:' + x.id + '/' + key] = m.at([name, j, 'nodes', key]);
+          for (const key of Object.keys(x.nodes)) {
+            if (hasUnpairedSurrogate(key))
+              error(m.at([name, j, 'nodes', key]), 'Invalid node identity.');
+            const legacy = 'node:' + x.id + '/' + key;
+            source(
+              'node:' + versioned + '/' + encodeURIComponent(key),
+              m.span([name, j, 'nodes', key]),
+            );
+            alias(legacy, m.at([name, j, 'nodes', key]));
+          }
+        } else {
+          source(kind + ':' + x.id, m.span([name, j]));
         }
+        arr.push(x);
       });
     }
     if (d.viewFields !== undefined && !map(d.viewFields))
@@ -138,7 +216,25 @@ export function compose(root: string, override?: Map<string, string>) {
         error(m.at(['viewFields', key]), 'Duplicate view field ' + key + '.');
       fieldTypes[key] = value;
     }
+    if (d.purposes !== undefined && !map(d.purposes))
+      error(m.at(['purposes']), 'Expected purposes keyed by a same-module source identity.');
+    for (const [key, value] of Object.entries(d.purposes ?? {})) {
+      const where = m.span(['purposes', key]);
+      if (!scoped.has(key)) error(where, 'Purposes must name a same-module source identity.');
+      if (
+        typeof value !== 'string' ||
+        value.length > PURPOSE_MAX_LENGTH ||
+        value.trim().length === 0 ||
+        hasUnpairedSurrogate(value) ||
+        /[\p{Cc}\p{Zl}\p{Zp}]/u.test(value)
+      )
+        error(where, 'Expected authored purpose of 1–240 printable characters on one line.');
+      const entry = entries.get(key)!;
+      entry.purpose = { text: value, span: where };
+    }
   });
+  for (const [key, location] of legacyKeys)
+    if (location && !Object.hasOwn(sources, key)) sources[key] = location;
   for (const { loaded: m } of modules.values()) {
     const documents =
       map(m.value) && Array.isArray(m.value.documents) ? (m.value.documents as unknown[]) : [];
@@ -181,6 +277,7 @@ export function compose(root: string, override?: Map<string, string>) {
     uiViewFields: fieldTypes,
     sources,
     modules,
+    evidence: { files, entries: [...entries.values()] },
   };
 }
 export function checked(root: string, native: Item, override?: Map<string, string>) {
@@ -198,7 +295,12 @@ export function checked(root: string, native: Item, override?: Map<string, strin
   for (const p of Object.values(compiled.plan.documentPlans ?? {}))
     if ((p.diagnostics ?? []).some((d) => d.severity === 'error'))
       throw new Error('VICT UI diagnostics: ' + JSON.stringify(p.diagnostics));
-  return { candidate, plan: compiled.plan };
+  const sourceEvidence: SourceEvidence = {
+    schema: 'vict.composite-source-evidence@1',
+    applicationVersion: compiled.plan.applicationVersion,
+    ...candidate.evidence,
+  };
+  return { candidate, plan: compiled.plan, sourceEvidence };
 }
 export function scaffold(root: string, preset: Item, native: Item) {
   if (
@@ -270,6 +372,8 @@ export function wire(root: string, opts: Item, native: Item) {
     !map(opts) ||
     typeof opts.module !== 'string' ||
     typeof opts.document !== 'string' ||
+    (opts.documentRevision !== undefined &&
+      (typeof opts.documentRevision !== 'string' || !opts.documentRevision)) ||
     typeof opts.node !== 'string' ||
     typeof opts.action !== 'string'
   )
@@ -280,8 +384,17 @@ export function wire(root: string, opts: Item, native: Item) {
   const { file, loaded: m } = module;
   const documents =
     map(m.value) && Array.isArray(m.value.documents) ? (m.value.documents as unknown[]) : [];
-  const i = documents.findIndex((d) => map(d) && d.id === opts.document);
-  if (i < 0) throw Error('Unknown document.');
+  const matches = documents.flatMap((d, i) =>
+    map(d) &&
+    d.id === opts.document &&
+    (opts.documentRevision === undefined || d.revision === opts.documentRevision)
+      ? [i]
+      : [],
+  );
+  if (matches.length === 0) error(m.at(['documents']), 'Unknown document or documentRevision.');
+  if (matches.length > 1)
+    error(m.at(['documents', matches[0]!]), 'Ambiguous document; provide documentRevision.');
+  const i = matches[0]!;
   const key = ['documents', i, 'nodes', opts.node];
   if (m.doc.getIn([...key, 'definitionId']) !== 'vict.catalog.button')
     throw Error('A stock VICT button is required.');
@@ -305,6 +418,7 @@ export function wire(root: string, opts: Item, native: Item) {
   return {
     file,
     document: opts.document,
+    ...(opts.documentRevision !== undefined ? { documentRevision: opts.documentRevision } : {}),
     node: opts.node,
     action: opts.action,
     validation: 'native VICT compile passed before write',

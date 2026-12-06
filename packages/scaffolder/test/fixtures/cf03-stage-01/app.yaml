@@ -1,0 +1,9 @@
+format: vict-composite@1
+app:
+  id: app.cf03-chat
+  name: CF03 Chat
+  revision: '1'
+  composition: {}
+modules:
+  - declarations/inbox.yaml
+  - declarations/outbox.yaml

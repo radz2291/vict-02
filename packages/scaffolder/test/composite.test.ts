@@ -114,3 +114,91 @@ it('reports invalid module shapes at their YAML source location', () => {
     expect(() => compose(root)).toThrow(reason);
   }
 });
+
+it('records revision-specific locations without pointing the old node key at either revision', () => {
+  const root = fixture();
+  writeFileSync(
+    join(root, actionsFile),
+    stringify({
+      id: 'dispatch',
+      actions: [{ id: 'dispatch.assign' }],
+      documents: [
+        {
+          id: 'desk.main',
+          revision: 'next/preview@2',
+          nodes: { dispatch: { definitionId: 'vict.catalog.button' } },
+        },
+      ],
+      purposes: { 'node:desk.main@next%2Fpreview%402/dispatch': 'Open the preview.' },
+    }),
+  );
+  const result = compose(root);
+  expect(result.sources['node:desk.main/dispatch']).toBeUndefined();
+  expect(result.sources['node:desk.main@1/dispatch']?.file).toBe(screenFile);
+  expect(result.sources['node:desk.main@next%2Fpreview%402/dispatch']?.file).toBe(actionsFile);
+  expect(
+    result.evidence.entries.find(({ key }) => key === 'node:desk.main@next%2Fpreview%402/dispatch'),
+  ).toMatchObject({
+    span: { file: actionsFile, line: expect.any(Number), endLine: expect.any(Number) },
+    purpose: { text: 'Open the preview.', span: { file: actionsFile } },
+  });
+  expect(result.declaration).not.toHaveProperty('purposes');
+});
+
+it('requires an explicit matching revision before writing ambiguous wires', () => {
+  const root = fixture();
+  const doc = {
+    id: 'desk.main',
+    revision: '1',
+    nodes: { dispatch: { definitionId: 'vict.catalog.button' } },
+  };
+  const firstRevision = stringify({
+    id: 'desk',
+    documents: [doc, { ...structuredClone(doc), revision: '2' }],
+  });
+  writeFileSync(join(root, screenFile), firstRevision);
+  const request = {
+    module: 'desk',
+    document: 'desk.main',
+    node: 'dispatch',
+    action: 'dispatch.missing',
+    input: {},
+  };
+  expect(() => wire(root, request, {})).toThrow(/desk\.yaml:\d+:\d+ Ambiguous document/);
+  expect(() => wire(root, { ...request, documentRevision: '3' }, {})).toThrow(
+    /desk\.yaml:\d+:\d+ Unknown document or documentRevision/,
+  );
+  expect(readFileSync(join(root, screenFile), 'utf8')).toBe(firstRevision);
+});
+
+it('refuses non-local module references without echoing machine paths', () => {
+  const root = fixture();
+  const external = ['C:\\PrivateOwner\\settings.yaml', 'C:PrivateOwner.yaml', '/PrivateOwner.yaml'];
+  for (const file of external) {
+    writeFileSync(join(root, 'app.yaml'), stringify(manifest([file])));
+    expect(() => compose(root)).toThrow(
+      /^app\.yaml:\d+:\d+ Expected a portable project-relative .yaml file\.$/,
+    );
+  }
+});
+
+it('bounds editorial purpose and rejects ambiguous or foreign ownership', () => {
+  const root = fixture();
+  const doc = {
+    id: 'desk.main',
+    revision: '1',
+    nodes: { dispatch: { definitionId: 'vict.catalog.button' } },
+  };
+  for (const [key, value, reason] of [
+    ['node:desk.main/dispatch', 'Legacy key', /same-module source identity/],
+    ['action:dispatch.assign', 'Foreign module', /same-module source identity/],
+    ['node:desk.main@1/dispatch', 'x'.repeat(241), /1–240 printable characters/],
+    ['node:desk.main@1/dispatch', 'First\nSecond', /1–240 printable characters/],
+  ] as const) {
+    writeFileSync(
+      join(root, screenFile),
+      stringify({ id: 'desk', documents: [doc], purposes: { [key]: value } }),
+    );
+    expect(() => compose(root)).toThrow(reason);
+  }
+});

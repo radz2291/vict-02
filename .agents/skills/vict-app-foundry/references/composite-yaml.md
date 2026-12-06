@@ -32,3 +32,11 @@ Treat `catalog` as only the app's selected descriptors, not the set VICT offers.
 ## Grow an existing app
 
 Do not re-scaffold an existing declaration. Use `node <framework>/packages/scaffolder/dist/cli.js composite add-module <app-root> <trusted-local-adapter.mjs> <request.json>`, with `{file:"declarations/<feature>.yaml",fragment:{id,...}}`. The same compiler checks the whole candidate; the module is installed before the manifest points to it. Invalid candidates leave existing modules unchanged. A real evolution test includes a named cross-module connection, the original flow and data intact, and restart proof. Use TypeScript for new domain/capability handlers; do not churn working .mjs merely to match the target. There is no requirement to have a separate app-owned adapter, host, or extension file when a qualified shared host covers it. Keep the format opt-in until an independent product test confirms it.
+
+## Keep purpose and source evidence separate from behavior
+
+For a qualified object declared by the same feature module, add a short author-readable statement in that module's `purposes` map. Use its exact key, such as `action:chat.send` or `node:chat.shared@1/send`. Describe the purpose; do not put private data, secrets, or operational payloads here. The statement is authored guidance, not an implementation, a permission, or proof the action ran.
+
+For local authoring inspection, add `--source-evidence` after the adapter in `composite check`. The opt-in record binds portable source spans and file digests to the compiled application version. Text and location changes alone do not change that version; text consumed by a rendered document can. The default `check` remains the legacy command shape. The installed description and authorized runtime receipts are separate contracts; do not attach local authoring records to a published or running endpoint.
+
+If a module has more than one revision of a UI document, include the exact `documentRevision` alongside `document` in a `wire` request. A revision-less request is allowed only if it resolves unambiguously. A node source alias without revision is emitted only for an unambiguous source; otherwise use the versioned key. Do not select the first match or repair a guessed target.
