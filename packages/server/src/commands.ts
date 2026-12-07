@@ -426,6 +426,10 @@ export interface VictCommandServiceOptions {
   readonly controlPlane: ControlPlanePort;
   /** The composed agent-turn service (optional in governance-only deployments). */
   readonly turnService?: TurnServiceLike;
+  /** Trusted host's inline agent-turn input allowance, in UTF-8 bytes.
+   * Omission selects the legacy 8,000 UTF-16 code-unit command behavior.
+   * The HTTP request-body guard applies independently. */
+  readonly agentTurnInputMaxBytes?: number;
   readonly clock?: () => number;
   /** The remote Application data/action boundary. */
   readonly appData?: AppDataPort;
@@ -678,6 +682,17 @@ function safeActivationProjection(activation: StoredActivation): Record<string, 
 function boundedString(value: unknown, field: string, max: number): string {
   if (typeof value !== 'string' || value.length > max) {
     throw new VictControlError('VICT_COMMAND_FIELD_INVALID', `${field} must be a bounded string.`);
+  }
+  return value;
+}
+
+function turnInput(value: unknown, maxBytes: number | undefined): string {
+  if (maxBytes === undefined) return boundedString(value, 'input', 8000);
+  if (typeof value !== 'string') {
+    throw new VictControlError('VICT_COMMAND_FIELD_INVALID', 'input must be a string.');
+  }
+  if (Buffer.byteLength(value, 'utf8') > maxBytes) {
+    throw new VictControlError('VICT_TURN_INPUT_TOO_LARGE', 'input exceeds the host byte limit.');
   }
   return value;
 }
@@ -940,12 +955,18 @@ export class VictCommandService {
   readonly #owner: string;
   readonly #leaseMs: number;
   readonly #confirmationTtlMs: number;
+  readonly #agentTurnInputMaxBytes: number | undefined;
   /** Monotonic disambiguator for per-access protected-detail audit ids. */
   #detailAuditSeq = 0;
   /** Opaque receiptId generator nonce (never derived from payload bytes). */
   #confirmationSeq = 0;
 
   constructor(options: VictCommandServiceOptions) {
+    const inputMaxBytes = options.agentTurnInputMaxBytes;
+    if (inputMaxBytes !== undefined && (!Number.isSafeInteger(inputMaxBytes) || inputMaxBytes < 1)) {
+      throw new RangeError('agentTurnInputMaxBytes must be a positive safe integer.');
+    }
+    this.#agentTurnInputMaxBytes = inputMaxBytes;
     this.#options = options;
     this.#leaseMs = options.idempotencyLeaseMs ?? 60_000;
     this.#confirmationTtlMs = options.confirmationTtlMs ?? DEFAULT_CONFIRMATION_TTL_MS;
@@ -2399,7 +2420,7 @@ export class VictCommandService {
         const turnService = requireTurnService(this.#options.turnService);
         const result = (await turnService.startTurn(actor, {
           threadId: boundedId(payload.threadId, 'threadId'),
-          input: boundedString(payload.input, 'input', 8000),
+          input: turnInput(payload.input, this.#agentTurnInputMaxBytes),
         })) as { turn: { turnId: string; streamId: string } };
         return ok({ turnId: result.turn.turnId, streamId: result.turn.streamId });
       }
