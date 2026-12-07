@@ -12,12 +12,17 @@ import {
   type ActorRecord,
 } from '@victframework/runtime';
 import { createSqliteAgentControlStores } from '@victframework/store-sqlite';
-import { ControlPlaneService, createControlPlaneSandboxSimulator } from '@victframework/control';
+import {
+  AgentTurnService,
+  ControlPlaneService,
+  createControlPlaneSandboxSimulator,
+} from '@victframework/control';
 import {
   createLocalTestAuthenticator,
   createServerAuthenticator,
   createVictHttpServer,
   listenVictHttpServer,
+  MAX_BODY_BYTES,
   VictCommandService,
   type ServerActorContext,
   type VictHttpServer,
@@ -332,20 +337,14 @@ describe('durable command idempotency — SQLite stores (close/reopen + restart)
 });
 
 describe('durable command idempotency over REAL HTTP (agent.turn.start retries)', () => {
-  const fixtures: { close: () => Promise<void> }[] = [];
-  let composed: VictHttpServer | undefined;
-  let port = 0;
-  let stores: ReturnType<typeof createInMemoryAgentControlStores> | undefined;
+  const fixtures: VictHttpServer[] = [];
 
   afterAll(async () => {
-    await composed?.close();
+    await Promise.all(fixtures.map((server) => server.close()));
   });
 
-  async function fixture(): Promise<number> {
-    if (composed !== undefined) {
-      return port;
-    }
-    stores = createInMemoryAgentControlStores();
+  async function fixture(options?: { received: string[]; maxBytes?: number }): Promise<number> {
+    const stores = createInMemoryAgentControlStores();
     const directory: ActorDirectory = new InMemoryActorDirectory();
     for (const record of [ADMIN] as readonly ActorRecord[]) {
       await directory.upsert(record);
@@ -368,52 +367,107 @@ describe('durable command idempotency over REAL HTTP (agent.turn.start retries)'
       stores,
       controlPlane,
       clock: () => Date.now(),
+      ...(options?.maxBytes !== undefined ? { agentTurnInputMaxBytes: options.maxBytes } : {}),
+      ...(options === undefined
+        ? {}
+        : {
+            turnService: new AgentTurnService({
+              stores,
+              executor: {
+                agentProfileVersion: 'profile-input-policy',
+                async executeTurn({ input }) {
+                  options.received.push(input);
+                  return { status: 'completed' };
+                },
+              },
+              ids: {
+                turnId: () => `input-turn-${++n}`,
+                streamId: () => `input-stream-${++n}`,
+              },
+            }),
+          }),
     });
     const auth = createServerAuthenticator({
       authenticator: createLocalTestAuthenticator(TOKENS),
       directory,
     });
-    composed = createVictHttpServer({
+    const composed = createVictHttpServer({
       commandService,
       auth,
       hub: new AgentStreamHub({ ledger: stores.streamLedger, clock: () => Date.now() }),
       stores,
     });
-    port = await listenVictHttpServer(composed);
-    fixtures.push({ close: composed.close });
-    return port;
+    fixtures.push(composed);
+    return listenVictHttpServer(composed);
+  }
+
+  function call(port: number, key: string, input: string = 'hello') {
+    return fetch(`http://127.0.0.1:${port}/vict/v1/turns`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: 'Bearer tok-admin',
+        'idempotency-key': key,
+      },
+      body: JSON.stringify({ payload: { threadId: 'thread-idem', input } }),
+    }).then(async (response) => ({
+      status: response.status,
+      body: (await response.json()) as Record<string, unknown>,
+    }));
   }
 
   it('a retried agent.turn.start with the same key does NOT create multiple turns', async () => {
-    const p = await fixture();
-    const payload = { payload: { threadId: 'thread-idem', input: 'hello' } };
-    const call = (key: string) =>
-      fetch(`http://127.0.0.1:${p}/vict/v1/turns`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: 'Bearer tok-admin',
-          'idempotency-key': key,
-        },
-        body: JSON.stringify(payload),
-      }).then(async (response) => ({
-        status: response.status,
-        body: (await response.json()) as Record<string, unknown>,
-      }));
+    const port = await fixture();
     // No executor composed: the first attempt fails with the stable
     // unavailable code; the durable failure disposition is recorded.
-    const first = await call('turn-key-1');
+    const first = await call(port, 'turn-key-1');
     expect(first.status).toBe(409);
     expect(first.body.code).toBe('VICT_TURN_EXECUTOR_UNAVAILABLE');
     // The retry (same key, same payload) replays the SAME failure without
     // reaching the turn service again — and creates NO additional intents.
-    const retry = await call('turn-key-1');
+    const retry = await call(port, 'turn-key-1');
     expect(retry.status).toBe(409);
     expect(retry.body.code).toBe('VICT_TURN_EXECUTOR_UNAVAILABLE');
     expect(retry.body).toEqual(first.body);
     // A DIFFERENT key reaches the turn service again (same stable failure).
-    const second = await call('turn-key-2');
+    const second = await call(port, 'turn-key-2');
     expect(second.status).toBe(409);
+  });
+
+  it('admits exact long Unicode input under a trusted byte allowance and rejects excess before a turn', async () => {
+    const input = '  ' + '漢🙂'.repeat(3_000) + '\n  ';
+    const received: string[] = [];
+    const port = await fixture({ received, maxBytes: Buffer.byteLength(input, 'utf8') });
+    const first = await call(port, 'long-turn-1', input);
+    expect(first.status).toBe(200);
+    expect(await call(port, 'long-turn-1', input)).toMatchObject(first);
+    expect(await call(port, 'oversize-turn-1', input + 'é')).toEqual({
+      status: 413,
+      body: { ok: false, code: 'VICT_TURN_INPUT_TOO_LARGE' },
+    });
+    expect(received).toEqual([input]);
+  });
+
+  it('uses the legacy code-unit allowance without an explicit host policy', async () => {
+    const received: string[] = [];
+    const port = await fixture({ received });
+    const input = 'x'.repeat(8_000);
+    expect((await call(port, 'legacy-turn-1', input)).status).toBe(200);
+    expect(await call(port, 'legacy-turn-2', input + 'x')).toEqual({
+      status: 400,
+      body: { ok: false, code: 'VICT_COMMAND_FIELD_INVALID' },
+    });
+    expect(received).toEqual([input]);
+  });
+
+  it('keeps the HTTP body guard independent of the inline input allowance', async () => {
+    const received: string[] = [];
+    const port = await fixture({ received, maxBytes: MAX_BODY_BYTES });
+    expect(await call(port, 'body-turn-1', 'x'.repeat(MAX_BODY_BYTES))).toEqual({
+      status: 413,
+      body: { ok: false, code: 'VICT_HTTP_BODY_TOO_LARGE' },
+    });
+    expect(received).toEqual([]);
   });
 });
 

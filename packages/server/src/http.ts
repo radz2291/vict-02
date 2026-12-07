@@ -192,6 +192,8 @@ function statusForError(code: string | undefined): number {
     case 'VICT_STREAM_ACTOR_MISMATCH':
     case 'VICT_TURN_ACTOR_MISMATCH':
       return 404;
+    case 'VICT_TURN_INPUT_TOO_LARGE':
+      return 413;
     case 'VICT_COMMAND_FIELD_INVALID':
     case 'VICT_COMMAND_PAYLOAD_INVALID':
     case 'VICT_COMMAND_IDEMPOTENCY_KEY_INVALID':
