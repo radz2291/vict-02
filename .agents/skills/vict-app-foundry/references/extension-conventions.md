@@ -21,6 +21,14 @@ Prove browser execution and matching native receipts; reject invalid input, stal
 
 For the opt-in governed skill candidate, keep runtime guidance separate from this repository's authoring skill. The adapter consumes a host-admitted scope and exact installed skill revisions, then uses Mastra's native in-memory discovery and loading. Skill reads do not add capabilities. Verify that a turn without a load receives no body, stale guidance disappears from the next model step, and the chat history and explicit effect decisions survive. The source review is recorded in `docs/architecture/GOVERNED-AGENT-SKILLS.md`.
 
+For the opt-in provider-capability candidate, declare the capabilities a tool or
+skill needs and let the trusted host resolve them for the exact connection,
+route and model. Use the same result for Settings and admission. Keep chat,
+native tools and display-approved Thinking independent. Unknown support stays
+unverified. Connection state, agent assignments and effect approval still
+require their existing authorities. See `packages/mastra/compat/tori-chatgpt-plan/README.md`
+for the current Windows review candidate.
+
 ## Background: separate the trigger from the action
 Example: mark a temporary hold expired. First prove the exact installed lane has the native timing primitive that fits: a durable workflow wait/timer on an already-admitted run is not automatically a recurring scheduler or an app-start trigger. Read that lane's public runtime/operator contract and test admission, resume and exact activation. If another clock/worker is required and in scope, it may supply the trigger and invoke the same declared, permission-checked VICT workflow; no direct background writes. Label trigger ownership as host-owned, and never present a local polling fixture as VICT's default scheduler or draw an unobserved link. If a native trigger is mandatory and unavailable, hold that part rather than faking it.
 Prove applicable downtime/restart, duplicate or conflicting delivery, and a no-grant case using the actual installed path. Test cancellation or stale work if the product promises it.
