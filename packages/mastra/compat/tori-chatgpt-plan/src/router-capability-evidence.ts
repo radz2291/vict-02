@@ -19,6 +19,6 @@ export function describeMastraRouterModelCapabilities(
   const qualified = getMastraZaiCodingPlanReasoning();
   if (providerId !== 'zai-coding-plan' || config.url !== 'https://api.z.ai/api/coding/paas/v4') return;
   return qualified && installedThinking === qualified
-    ? { nativeTools: 'supported', thinking: { format: 'reasoning', availability: 'tool-free' }, thinkingSource: qualified.source }
+    ? { nativeTools: 'supported', thinking: { format: 'reasoning', availability: 'all-turns' }, thinkingSource: qualified.source }
     : { nativeTools: 'supported', thinking: 'unsupported' };
 }
