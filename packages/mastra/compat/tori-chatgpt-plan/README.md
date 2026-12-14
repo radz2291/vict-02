@@ -18,8 +18,9 @@ uses the resolver for both admission and presentation. The same immutable Plan
 adapter options configure the model and describe its tool and summary support.
 The host must bind the exact approved display source for an advertised Thinking
 format. The router descriptor checks the pinned provider endpoint and model
-against the installed Mastra registry. Coding Plan Thinking requires the exact
-native source and remains tool-free.
+against the installed Mastra registry. With its exact display source bound,
+Coding Plan GLM Flash supports app-opted-in Thinking before and after tools.
+See the [Coding Plan adapter and tests](../tori-coding-plan/README.md).
 
 The open-source SIWC contract supports namespaced functions via public
 Responses. The pinned Mastra Core `1.88.0-alpha.10` gateway already includes

@@ -15,7 +15,8 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 BASE = "sha512-jpHWaqZ59CrDeVrjPIiSd4KEquZHIWkdLZjyxfuyXw3fD3kUO3RVzHyDyIUFuaam1U45AerjWRL9NnZHH7XqkQ=="
 MODULE = "chatgpt-plan-text-model"
-MODULES = (MODULE, "provider-capabilities", "router-capability-evidence")
+CODING_PLAN = "zai-coding-plan-reasoning"
+MODULES = (MODULE, "provider-capabilities", "router-capability-evidence", CODING_PLAN)
 OUTPUTS = tuple(f"package/dist/{module}.{suffix}" for module in MODULES for suffix in ("js", "js.map", "d.ts"))
 
 
@@ -47,11 +48,12 @@ def build(base, modules, compiler, node, work):
         if path.parent.as_posix() == "package/lib":
             (work / "typescript" / path.name).write_bytes(data)
     (work / "src").mkdir()
-    for module in ("compatibility", "provider-summary", "public-reasoning", "zai-coding-plan-reasoning"):
+    for module in ("compatibility", "provider-summary", "public-reasoning"):
         name = module + ".d.ts"
         (work / "src" / name).write_bytes(base[f"package/dist/{name}"][1])
     for module in (MODULE, "router-capability-evidence"):
         shutil.copyfile(HERE / "src" / f"{module}.ts", work / "src" / f"{module}.ts")
+    shutil.copyfile(HERE.parent / "tori-coding-plan" / "src" / f"{CODING_PLAN}.ts", work / "src" / f"{CODING_PLAN}.ts")
     shutil.copyfile(HERE.parents[1] / "src/provider-capabilities.ts", work / "src/provider-capabilities.ts")
     (work / "package.json").write_text('{"type":"module"}', encoding="utf-8")
     config = json.loads((HERE / "tsconfig.json").read_bytes())

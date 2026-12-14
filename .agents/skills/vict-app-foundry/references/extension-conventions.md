@@ -24,7 +24,9 @@ For the opt-in governed skill candidate, keep runtime guidance separate from thi
 For the opt-in provider-capability candidate, declare the capabilities a tool or
 skill needs and let the trusted host resolve them for the exact connection,
 route and model. Use the same result for Settings and admission. Keep chat,
-native tools and display-approved Thinking independent. Unknown support stays
+native tools and display-approved Thinking independent.
+The application chooses whether to bind an installed display source per turn.
+Tool availability alone does not disable that source. Unknown support stays
 unverified. Connection state, agent assignments and effect approval still
 require their existing authorities. See `packages/mastra/compat/tori-chatgpt-plan/README.md`
 for the current Windows review candidate.

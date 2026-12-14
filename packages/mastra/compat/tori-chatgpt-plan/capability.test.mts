@@ -22,6 +22,11 @@ test('exact tools and summary support do not depend on one another', () => {
   const tools = resolve({ ...enabled, modelId: 'tools-only' });
   assert.equal(tools.thinking, 'unsupported');
   assert.equal(mastraProviderMeetsRequirements(tools, ['nativeTools']), true);
+  const both = createMastraProviderCapabilityResolver([
+    { ...model, nativeTools: 'supported', thinking: { format: 'reasoning', availability: 'all-turns' } },
+  ])(enabled);
+  assert.equal(mastraProviderMeetsRequirements(both, ['nativeTools', 'thinking']), true);
+  assert.equal(both.thinkingDisplay?.availability, 'all-turns');
 });
 
 test('alternate endpoints and mismatched identities never inherit support', () => {
