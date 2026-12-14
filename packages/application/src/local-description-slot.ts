@@ -1,5 +1,6 @@
 import type { ApplicationRelease } from '@victframework/sdk';
 import type { ApplicationPlan } from './compile.js';
+import type { NativeHostEvidenceHandle } from './native-binding.js';
 import { DescriptionError, projectApplicationDescription, structuralToken } from './description.js';
 import {
   createInstallationDescriptionCapture,
@@ -20,6 +21,7 @@ export interface LocalMountedApplication<Host> {
   readonly releaseManifest: ApplicationRelease;
   /** Obtained from the mounted objects, never from the manifest being validated. */
   readonly bindings: CompileReleaseContext;
+  readonly nativeEvidence?: NativeHostEvidenceHandle;
   readonly runtime: Pick<LocalInstallationAuthorities, 'readSelection' | 'readActivationIdentity'>;
 }
 
@@ -44,6 +46,8 @@ export function createLocalDescriptionSlot<Host>(options: {
         context: CompileReleaseContext;
         release: FrozenApplicationRelease;
         observation: DeploymentObservation;
+        selection: Readonly<{ generation: string; releaseVersion: string }>;
+        nativeEvidence?: NativeHostEvidenceHandle;
         runtime: LocalMountedApplication<Host>['runtime'];
       }>
     | undefined;
@@ -75,7 +79,7 @@ export function createLocalDescriptionSlot<Host>(options: {
         : {}),
       ...(selectedActivationVersion === undefined ? {} : { selectedActivationVersion }),
     });
-    const { plan, host, runtime } = mounted;
+    const { plan, host, runtime, nativeEvidence } = mounted;
     const bound = compileApplicationRelease(mounted.releaseManifest, plan, context);
     if (!bound.ok) throw new DescriptionError('SOURCE_CONFLICT');
     const projected = projectApplicationDescription(plan);
@@ -91,9 +95,20 @@ export function createLocalDescriptionSlot<Host>(options: {
       releaseVersion: bound.release.releaseVersion,
       structureDigest: projected.structureDigest,
       storeScope: generation,
+      ...(nativeEvidence ? { nativeBinding: true as const } : {}),
     });
-    active = Object.freeze({ host, plan, release: bound.release, context, observation, runtime });
-    return Object.freeze({ generation, releaseVersion: bound.release.releaseVersion });
+    const selection = Object.freeze({ generation, releaseVersion: bound.release.releaseVersion });
+    active = Object.freeze({
+      host,
+      plan,
+      release: bound.release,
+      context,
+      observation,
+      runtime,
+      selection,
+      ...(nativeEvidence ? { nativeEvidence } : {}),
+    });
+    return selection;
   }
   const inspect = createInstallationDescriptionCapture({
     graphIds: options.graphIds,
@@ -118,6 +133,7 @@ export function createLocalDescriptionSlot<Host>(options: {
     publish,
     /** Called by the normal local serving bootstrap; no inspection endpoint is registered. */
     currentHost: () => active?.host,
+    currentSelection: () => active?.selection,
     inspect: () => inspect(appId),
   });
 }

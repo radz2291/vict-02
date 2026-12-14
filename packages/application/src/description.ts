@@ -15,6 +15,7 @@ import {
 } from '@victframework/sdk';
 import type { UiRenderInstruction } from '@victframework/ui';
 import type { ApplicationPlan } from './compile.js';
+import type { NativeHostDescriptionEvidence } from './native-binding.js';
 import { sha256 as sha256Pure } from './sha256.js';
 
 type Evidence = DescriptionEntity['evidence'][number];
@@ -254,8 +255,21 @@ export function projectApplicationDescription(
   plan: ApplicationPlan,
   activations: readonly DescriptionActivationFacts[] = [],
 ): ApplicationDescription {
+  return projectNativeApplicationDescription(plan, activations);
+}
+
+/** Internal: installed native evidence must be resolved through the selected handle. */
+export function projectNativeApplicationDescription(
+  plan: ApplicationPlan,
+  activations: readonly DescriptionActivationFacts[],
+  native?: NativeHostDescriptionEvidence,
+): ApplicationDescription {
   const facts = new Facts(structuralToken(plan.applicationId));
   const root = 'app';
+  const nativeTargets = new Map(native?.targets.map((target) => [target.actionId, target]));
+  const nativeFragment = native
+    ? facts.fragment('host', 'native-binding', '1', native.digest)
+    : undefined;
   const e = (kind: DescriptionKind, id: string, scope = root) =>
     structuralKey(facts.app, kind, scope, id);
   const src = facts.fragment(
@@ -350,7 +364,9 @@ export function projectApplicationDescription(
           effect === 'read' ? 'reads' : 'writes',
           key,
           e('resource', action.resourceId),
-          src,
+          nativeTargets.get(action.id)?.kind === 'mutation' && nativeFragment
+            ? nativeFragment
+            : src,
         );
       } else {
         facts.relation('binds', key, e('resource', action.resourceId), src);
@@ -361,7 +377,8 @@ export function projectApplicationDescription(
           reasonCode: 'SOURCE_UNAVAILABLE',
         });
       }
-      facts.relation('binds', key, boundary, src);
+      if (nativeTargets.get(action.id)?.kind !== 'mutation')
+        facts.relation('binds', key, boundary, src);
     } else if (action.kind === 'local') facts.relation('binds', key, boundary, src);
     else if (action.kind === 'capability') {
       const ref = facts.entity(
@@ -416,24 +433,72 @@ export function projectApplicationDescription(
       src,
     );
   }
-  for (const screen of Object.values(plan.screens)) {
-    const screenKey = e('screen', screen.id);
-    const doc =
+  const screens = Object.values(plan.screens).map((screen) => ({
+    screen,
+    doc:
       'uiDocument' in screen
         ? (screen.uiDocument as { documentId?: string; revision?: string })
-        : undefined;
+        : undefined,
+  }));
+  const revisionsByDocument = new Map<string, Set<string>>();
+  for (const { doc } of screens) {
+    if (!doc?.documentId || !doc.revision) continue;
+    const revisions = revisionsByDocument.get(doc.documentId) ?? new Set<string>();
+    revisions.add(doc.revision);
+    revisionsByDocument.set(doc.documentId, revisions);
+  }
+  const isMulti = (doc: (typeof screens)[number]['doc']) =>
+    doc?.documentId !== undefined && (revisionsByDocument.get(doc.documentId)?.size ?? 0) > 1;
+  const legacy = screens.filter(({ doc }) => !isMulti(doc));
+  const multiple = screens
+    .filter(({ doc }) => isMulti(doc))
+    .sort((a, b) => compare(a.screen.id, b.screen.id));
+  const occupiedScopes = new Set([
+    root,
+    ...revisionsByDocument.keys(),
+    ...screens.map(({ screen }) => screen.id),
+  ]);
+  const allocated = new Map<string, string>();
+  function qualifiedScope(parts: readonly string[]): string {
+    const identity = JSON.stringify(parts);
+    const known = allocated.get(identity);
+    if (known !== undefined) return known;
+    const stem = 'occurrence:' + sha256Pure(identity);
+    let scope = stem;
+    // Authored IDs may look like generated tokens. Keep a separate scope even
+    // when one does, without rewriting previously valid single-revision keys.
+    for (
+      let i = 1;
+      occupiedScopes.has(scope) || facts.fragments.has('compiler:document:' + scope);
+      i++
+    ) {
+      scope = stem + ':' + i;
+    }
+    occupiedScopes.add(scope);
+    allocated.set(identity, scope);
+    return scope;
+  }
+
+  for (const { screen, doc } of [...legacy, ...multiple]) {
+    const screenKey = e('screen', screen.id);
     if (doc?.documentId && doc.revision) {
+      const { documentId, revision } = doc;
+      const qualified = isMulti(doc);
+      const documentScope = qualified ? qualifiedScope(['document', documentId, revision]) : root;
+      const attachment = documentId + '@' + revision;
       const fragment = facts.fragment(
         'compiler',
-        'document:' + doc.documentId,
-        doc.revision,
-        plan.uiDocuments?.[doc.documentId + '@' + doc.revision]?.contentDigest,
+        'document:' + (qualified ? documentScope : documentId),
+        revision,
+        plan.uiDocuments?.[attachment]?.contentDigest,
       );
-      const documentKey = facts.entity('document', root, doc.documentId, fragment, doc.revision);
+      const documentKey = facts.entity('document', documentScope, documentId, fragment, revision);
       facts.relation('contains', screenKey, documentKey, src);
-      const render = plan.documentPlans?.[doc.documentId + '@' + doc.revision];
+      const render = plan.documentPlans?.[attachment];
       const walk = (node: UiRenderInstruction, parent: string, order: number, edge?: string) => {
-        const scope = doc.documentId!;
+        const scope = qualified
+          ? qualifiedScope(['node', documentId, revision, node.occurrenceKey])
+          : documentId;
         const nodeKey = facts.entity(
           'node',
           scope,
@@ -484,9 +549,13 @@ export function projectApplicationDescription(
         } else if (node.kind === 'conditional') {
           node.branches.forEach((branch, priority) => {
             const branchId = branch.when === undefined ? 'otherwise' : 'when:' + branch.when;
+            const branchScope = qualified
+              ? qualifiedScope(['branch', documentId, revision, node.occurrenceKey])
+              : scope + ':' + node.nodeId;
+            if (!qualified) occupiedScopes.add(branchScope);
             const branchKey = facts.entity(
               'node',
-              scope + ':' + node.nodeId,
+              branchScope,
               branchId,
               fragment,
               undefined,
@@ -557,6 +626,16 @@ export function projectApplicationDescription(
       activation.activationVersion,
     );
     facts.relation('contains', application, flow, fragment);
+    if (nativeFragment)
+      for (const target of nativeTargets.values()) {
+        if (
+          target.kind === 'workflow' &&
+          target.graphId === activation.graphId &&
+          target.activationVersion === activation.activationVersion
+        ) {
+          facts.relation('invokes', e('action', target.actionId), flow, nativeFragment);
+        }
+      }
     for (const node of activation.nodes)
       facts.entity('step', activation.graphId, node.id, fragment);
     for (const binding of activation.bindings) {

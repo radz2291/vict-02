@@ -1,0 +1,39 @@
+id: inbox
+routes:
+  - id: inbox
+    path: /
+    screenId: screen.inbox
+screens:
+  - id: screen.inbox
+    title: Inbox
+    uiDocument: { documentId: chat.shared, revision: '1' }
+documents:
+  - schema: vict.ui-document@1
+    id: chat.shared
+    revision: '1'
+    root: send
+    nodes:
+      send:
+        id: send
+        kind: component
+        definitionId: vict.catalog.button
+        revision: '1'
+        props:
+          label: { type: literal, value: Send }
+        outputs:
+          press:
+            invokeAction:
+              actionId: chat.send
+              input: {}
+    componentDefinitions: {}
+    styleSources: {}
+    tokens: {}
+    conditions: {}
+    assets: {}
+    localState: {}
+actions:
+  - id: chat.review
+    kind: local
+    revision: '1'
+purposes:
+  'node:chat.shared@1/send': Submit a message through the declared Send action.

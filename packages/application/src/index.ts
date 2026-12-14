@@ -65,6 +65,33 @@ export type {
   DataSort,
 } from './data.js';
 export { projectApplicationDescription } from './description.js';
+export { createNativeApplicationHost } from './native-binding.js';
+export type {
+  NativeApplicationMount,
+  NativeWorkflowRegistration,
+  NativeActor,
+  NativeActionRequest,
+  NativeActionReceipt,
+  NativeActionResult,
+} from './native-binding.js';
+export {
+  createNativeScheduleRunner,
+  prepareNativeApplicationAssembly,
+  validateNativeScheduleDeclaration,
+} from './native-application-assembly.js';
+export type {
+  NativeApplicationAssembly,
+  NativeAssemblyReference,
+  NativeAgentProfileStamp,
+  NativeAgentActivation,
+  NativeWorkflowAgentStamp,
+  NativeScheduleDeclaration,
+  NativeScheduleTick,
+  NativeScheduleClaim,
+  NativeScheduleClaimStore,
+  NativeSchedulePrincipal,
+  NativeScheduleResult,
+} from './native-application-assembly.js';
 export { createInstallationDescriptionCapture } from './installation-description.js';
 export type {
   CaptureDescriptionResult,
@@ -77,7 +104,15 @@ export {
   readDescriptionJourney,
   compareApplicationDescriptions,
 } from './description-reader.js';
-export { readDescriptionBriefing, readDescriptionTrace, type DescriptionTraceDirection, type DescriptionTraceOptions } from './description-instruments.js';
+export {
+  readDescriptionBriefing,
+  readDescriptionTrace,
+  readAppInspectorBriefing,
+  readAppInspectorTrace,
+  type AppInspectorReadAccess,
+  type DescriptionTraceDirection,
+  type DescriptionTraceOptions,
+} from './description-instruments.js';
 export { createLocalDescriptionSlot } from './local-description-slot.js';
 export type { LocalMountedApplication } from './local-description-slot.js';
 export { createMeasuredClosureLoader } from './measured-host-description.js';
@@ -88,5 +123,21 @@ export type {
   MeasuredHostHandle,
 } from './measured-host-description.js';
 export { createMeasuredHostSlot } from './measured-host-slot.js';
-export { APPLICATION_PLAYBOOK_REQUEST, APPLICATION_PLAYBOOK_CATALOG, compileApplicationPlaybook } from './playbooks.js';
+export {
+  APPLICATION_PLAYBOOK_REQUEST,
+  APPLICATION_PLAYBOOK_CATALOG,
+  compileApplicationPlaybook,
+} from './playbooks.js';
 export type { PlaybookResult } from './playbooks.js';
+export {
+  projectAppInspector,
+  inspectAppAttempt,
+  type AppInspectorModel,
+  type AppInspectorEntity,
+  type AppInspectorSourceCapture,
+  type AppInspectorSourceSpan,
+  type AppInspectorInstalledCapture,
+  type AppInspectorAttemptLookupResult,
+  type AppInspectorAttemptRequest,
+  type AppInspectorScopedReceipt,
+} from './app-inspector.js';

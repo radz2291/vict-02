@@ -3,6 +3,7 @@ import type {
   DescriptionEntity,
   DescriptionRelation,
 } from '@victframework/sdk';
+import type { AppInspectorEntity, AppInspectorModel } from './app-inspector.js';
 import { parseApplicationDescription } from './description-reader.js';
 import { DescriptionError } from './description.js';
 
@@ -118,6 +119,15 @@ export function readDescriptionTrace(
   options: DescriptionTraceOptions,
 ) {
   const a = parseApplicationDescription(json);
+  return traceRelationships(a, source(a), startKey, options);
+}
+
+function traceRelationships<S>(
+  a: Pick<ApplicationDescription, 'entities' | 'relations'>,
+  sourceIdentity: S,
+  startKey: string,
+  options: DescriptionTraceOptions,
+) {
   const direction = options?.direction;
   if (direction !== 'upstream' && direction !== 'downstream') return invalid();
   const limits = {
@@ -139,7 +149,7 @@ export function readDescriptionTrace(
   const result = {
     schema: 'vict.description-trace@1',
     scope: 'detached-declared-relationships',
-    source: source(a),
+    source: sourceIdentity,
     direction,
     start: startKey,
     limits,
@@ -235,6 +245,197 @@ export function readDescriptionTrace(
       }
     }
   }
+  if (size(result) > hardOutputLimit) return invalid();
+  return result;
+}
+
+/** Host-authorized in-process evidence, never an untrusted serialized model. */
+export type AppInspectorReadAccess =
+  | { readonly state: 'allowed'; readonly model: AppInspectorModel }
+  | { readonly state: 'denied' | 'unavailable' };
+
+const inspectionSchema = 'vict.installed-inspection@1' as const;
+function installedInspection(access: AppInspectorReadAccess) {
+  if (access.state !== 'allowed') return { state: access.state } as const;
+  const { model } = access;
+  const { installed, assembly } = model.layers;
+  if (installed.state !== 'current' || model.freshness !== 'current') {
+    const state =
+      installed.state === 'stale' || model.freshness === 'stale' ? 'stale' : 'unavailable';
+    return { state } as const;
+  }
+  return {
+    state: 'available' as const,
+    model,
+    source: {
+      appId: model.appId,
+      appVersion: installed.appVersion,
+      origin: 'installed' as const,
+      freshness: 'current' as const,
+      releaseVersion: installed.releaseVersion,
+      generation: installed.generation,
+      structureDigest: installed.structureDigest,
+      ...(assembly.state === 'matched' ? { assemblyVersion: assembly.assemblyVersion } : {}),
+    },
+  };
+}
+
+function portableCitation(span: {
+  readonly file: string;
+  readonly line: number;
+  readonly column: number;
+  readonly endLine: number;
+  readonly endColumn: number;
+}) {
+  return {
+    file: span.file,
+    line: span.line,
+    column: span.column,
+    endLine: span.endLine,
+    endColumn: span.endColumn,
+  };
+}
+
+function inspectionEntry(n: AppInspectorEntity) {
+  const authored = n.source;
+  return {
+    ...node(n),
+    revision: n.revision,
+    source:
+      authored.state === 'matched'
+        ? {
+            state: authored.state,
+            revisionState: authored.revisionState,
+            span: portableCitation(authored.span),
+            ...(authored.purpose
+              ? {
+                  purpose: {
+                    text: authored.purpose.text,
+                    span: portableCitation(authored.purpose.span),
+                  },
+                }
+              : {}),
+          }
+        : { state: authored.state },
+    citations: n.evidence
+      .slice(0, 4)
+      .map(({ fragmentKey, locator, level }) => ({ fragmentKey, locator, level })),
+    additionalCitations: Math.max(0, n.evidence.length - 4),
+  };
+}
+
+const inspectionDomains = [
+  ['ui', ['screen', 'document', 'node', 'view', 'form']],
+  ['routes', ['route']],
+  ['actions', ['action']],
+  ['resources', ['resource', 'field']],
+  ['contracts', ['contract']],
+  ['capabilities', ['capability']],
+  ['workflows', ['workflow', 'step']],
+  ['agents', ['agent']],
+  ['triggers', ['trigger']],
+  ['host-boundaries', ['host-boundary', 'unresolved']],
+] as const;
+
+/** Bounded briefing for an already authorized current installed capture. */
+export function readAppInspectorBriefing(access: AppInspectorReadAccess) {
+  const input = installedInspection(access);
+  if (input.state !== 'available') return { schema: inspectionSchema, state: input.state };
+  const { model, source } = input;
+  const byKind = new Map<string, AppInspectorEntity[]>();
+  for (const entry of model.entities) {
+    const same = byKind.get(entry.kind) ?? [];
+    same.push(entry);
+    byKind.set(entry.kind, same);
+  }
+  const domains = inspectionDomains.map(([area, kinds]) => {
+    const entries = kinds.flatMap((kind) => byKind.get(kind) ?? []);
+    const coverage = model.coverage.find((row) => row.area === area);
+    return {
+      area,
+      count: entries.length,
+      entries: [] as ReturnType<typeof inspectionEntry>[],
+      additionalEntries: entries.length,
+      sample: entries.sort((a, b) => compare(a.key, b.key)),
+      coverage: coverage?.status ?? 'unavailable',
+      ...(coverage?.reasonCode ? { reason: coverage.reasonCode } : {}),
+      ...(model.layers.assembly.state === 'matched' &&
+      ['agents', 'triggers', 'contracts', 'capabilities'].includes(area)
+        ? { additionalEvidence: 'selected-assembly' as const }
+        : {}),
+    };
+  });
+  const result = {
+    schema: inspectionSchema,
+    state: 'available' as const,
+    scope: 'authorized-installed-structure-only',
+    source,
+    authority: {
+      state: 'structure-only',
+      dispatch: false,
+      receipts: false,
+      grants: 'not-inferred',
+    },
+    domains: domains.map(({ sample: _sample, ...rest }) => rest),
+    provenance: model.fragments
+      .slice(0, 24)
+      .map(({ key, sourceKind, sourceRevision, sourceDigest }) => ({
+        key,
+        sourceKind,
+        sourceRevision,
+        sourceDigest,
+      })),
+    additionalProvenance: Math.max(0, model.fragments.length - 24),
+  };
+  let remaining = hardOutputLimit - outputReserve - size(result);
+  // Rotate across domains rather than spend the entire budget on one big screen.
+  for (let i = 0; i < 12; i++) {
+    for (const domain of domains) {
+      const entity = domain.sample[i];
+      if (!entity) continue;
+      const entry = inspectionEntry(entity);
+      const bytes = size(entry) + 1;
+      if (bytes > remaining) continue;
+      domain.entries.push(entry);
+      remaining -= bytes;
+    }
+  }
+  for (const domain of result.domains) domain.additionalEntries -= domain.entries.length;
+  if (size(result) > hardOutputLimit) return invalid();
+  return result;
+}
+
+/** Reuse the same typed-edge traversal and limits; never touch receipts or execution. */
+export function readAppInspectorTrace(
+  access: AppInspectorReadAccess,
+  startKey: string,
+  options: DescriptionTraceOptions,
+) {
+  const input = installedInspection(access);
+  if (input.state !== 'available') return { schema: inspectionSchema, state: input.state };
+  const trace = traceRelationships(input.model, input.source, startKey, options);
+  const { schema: _detachedSchema, scope: _detachedScope, ...journey } = trace;
+  const details: ReturnType<typeof inspectionEntry>[] = [];
+  const result = {
+    ...journey,
+    schema: inspectionSchema,
+    state: 'available' as const,
+    scope: 'authorized-installed-declared-relationships',
+    details,
+    additionalDetails: trace.nodes.length,
+  };
+  let remaining = hardOutputLimit - outputReserve - size(result);
+  const byKey = new Map(input.model.entities.map((entity) => [entity.key, entity]));
+  for (const reached of trace.nodes) {
+    const entity = byKey.get(reached.key);
+    if (!entity) return invalid();
+    const entry = inspectionEntry(entity);
+    const bytes = size(entry) + 1;
+    if (bytes > remaining) break;
+    details.push(entry);
+    remaining -= bytes;
+  }
+  result.additionalDetails -= details.length;
   if (size(result) > hardOutputLimit) return invalid();
   return result;
 }

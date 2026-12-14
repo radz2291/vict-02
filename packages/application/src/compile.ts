@@ -1285,6 +1285,13 @@ export type CompileApplicationResult =
  * callers can neither mutate the plan nor use it to mutate the source
  * definitions.
  */
+const issuedApplicationPlans = new WeakSet<ApplicationPlan>();
+
+/** Internal native-host trust check: serialized data must be recompiled in this process. */
+export function isCompiledApplicationPlan(value: ApplicationPlan): boolean {
+  return issuedApplicationPlans.has(value);
+}
+
 export interface ApplicationPlan {
   readonly applicationId: string;
   readonly applicationRevision: string;
@@ -3088,6 +3095,7 @@ export function compileApplication(input: CompileApplicationInput): CompileAppli
         };
       },
     });
+    issuedApplicationPlans.add(plan);
     return { ok: true, plan };
   } catch (error) {
     if (error instanceof CanonicalIdentityError) {
