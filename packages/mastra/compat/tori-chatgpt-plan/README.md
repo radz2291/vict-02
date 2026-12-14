@@ -33,6 +33,20 @@ instance and leaves only on a matching continuation to the same model.
 [SIWC inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) ·
 [SIWC limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
 
+## Optional function inputs
+
+The installed Mastra OpenAI compatibility pass can project originally optional
+properties as required on the wire with a null branch and an `x-optional`
+marker. The installed tool capture shows this projection even when the
+Responses function itself has `strict: false`. The Plan adapter interprets
+that exact marker and null branch before it delivers arguments to the scoped
+tool. It preserves the original provider arguments for the same-turn
+continuation. Required values, unknown fields and non-null values still
+reach the unchanged contract validator. Unsupported schema shapes are outside
+this decoding path. This affects transport compatibility and requires no
+change to Foundry authoring or tool declarations.
+[OpenAI function calling](https://developers.openai.com/api/docs/guides/function-calling#strict-mode)
+
 ## Reproduce
 
 Use Node 24.22.3, Python 3.12, the pinned TypeScript 6.0.3 npm archive and a

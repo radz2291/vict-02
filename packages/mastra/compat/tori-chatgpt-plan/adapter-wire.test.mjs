@@ -55,11 +55,13 @@ function providerToolCall({
   openingNamespace = 'vict',
   responseModel = modelId,
   reasoning = true,
+  argumentsText = input,
+  returnedName = toolName,
 } = {}) {
   const reasoningItem = { type: 'reasoning', id: reasoningId };
   const reasoningPart = { type: 'summary_text', text: summaryText };
   const partLocation = { item_id: reasoningId, output_index: 0, summary_index: 0 };
-  const functionItem = { type: 'function_call', id: itemId, name: toolName, call_id: callId };
+  const functionItem = { type: 'function_call', id: itemId, name: returnedName, call_id: callId };
   const toolIndex = reasoning ? 1 : 0;
 
   return responseFrames([
@@ -78,11 +80,11 @@ function providerToolCall({
       item: { ...functionItem, namespace: openingNamespace, arguments: '', status: 'in_progress' },
     }),
     frame('response.function_call_arguments.delta', {
-      output_index: toolIndex, item_id: itemId, delta: input,
+      output_index: toolIndex, item_id: itemId, delta: argumentsText,
     }),
     frame('response.output_item.done', {
       output_index: toolIndex,
-      item: { ...functionItem, namespace: completedNamespace, arguments: input, status: 'completed' },
+      item: { ...functionItem, namespace: completedNamespace, arguments: argumentsText, status: 'completed' },
     }),
   ], responseModel);
 }
@@ -228,6 +230,48 @@ test('installed SIWC Responses adapter', { timeout: 30_000 }, async t => {
     assert.ok(!JSON.stringify(second).includes(opaqueReasoning));
     await refuses(model, continuation());
     assert.equal(requests.length, 2);
+  });
+
+  await t.test('decodes only Mastra-marked optional keys and replays the original wire arguments', async t => {
+    const schema = {
+      type: 'object', additionalProperties: false, required: ['fields'],
+      properties: { fields: { type: 'array', items: {
+        type: 'object', additionalProperties: false, required: ['name', 'required', 'role', 'explicitNullable'],
+        'x-optional': ['role'],
+        properties: {
+          name: { type: 'string' },
+          required: { type: 'boolean' },
+          role: { anyOf: [{ enum: ['group-date', 'next-step'] }, { type: 'null' }] },
+          explicitNullable: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+        },
+      } } },
+    };
+    const raw = { fields: [
+      { name: 'practice', required: true, role: null, explicitNullable: null },
+      { name: 'date', required: null, role: 'unregistered-role', explicitNullable: null, extra: null },
+      { name: 'next', required: true, role: 'next-step', explicitNullable: null },
+    ] };
+    const decoded = { fields: [
+      { name: 'practice', required: true, explicitNullable: null },
+      raw.fields[1],
+      raw.fields[2],
+    ] };
+    const intercepted = installIntercept(t, providerToolCall({ argumentsText: JSON.stringify(raw), reasoning: false }), providerReply());
+    const prepared = createModel();
+    const call = { ...initialCall, tools: [{ ...tool, inputSchema: schema }] };
+    const parts = await read(prepared, call);
+    assert.deepEqual(JSON.parse(parts.find(part => part.type === 'tool-call').input), decoded);
+    assert.deepEqual(intercepted[0].tools[0].tools[0].parameters, schema);
+    const next = continuation();
+    next.prompt[1].content[0].input = decoded;
+    await read(prepared, { ...next, tools: call.tools });
+    assert.deepEqual(JSON.parse(intercepted[1].input.find(item => item.type === 'function_call').arguments), raw);
+  });
+
+  await t.test('refuses an unregistered action despite the expected namespace', async t => {
+    const intercepted = installIntercept(t, providerToolCall({ returnedName: 'unregistered_fixture_action', reasoning: false }));
+    await refuses(createModel(), initialCall);
+    assert.equal(intercepted.length, 1);
   });
 
   await t.test('default adapter refuses SDK tools before credentials or fetch and can still reply', async t => {

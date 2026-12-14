@@ -55,18 +55,18 @@ const toolNamespace = Object.freeze({ name: 'vict', description: 'Functions alre
 type AssistantPart = Extract<Call['prompt'][number], { role: 'assistant' }>['content'][number];
 type EncryptedReasoning = Extract<AssistantPart, { type: 'reasoning' }>;
 type ToolCallPart = Extract<Part, { type: 'tool-call' }>;
-type IssuedCall = { part: ToolCallPart; itemId: string; reasoning: EncryptedReasoning[] };
+type IssuedCall = { part: ToolCallPart; wireInput: string; itemId: string; reasoning: EncryptedReasoning[] };
 
 function prepareTools(call: Call, enabled: boolean) {
-  const names = new Set<string>();
+  const schemas = new Map<string, unknown>();
   const tools = call.tools?.map(tool => {
     if (!enabled || tool.type !== 'function' || !/^[a-zA-Z0-9_-]{1,64}$/.test(tool.name) ||
-        names.has(tool.name)) throw failed();
-    names.add(tool.name);
+        schemas.has(tool.name)) throw failed();
+    schemas.set(tool.name, tool.inputSchema);
     return { type: 'function' as const, name: tool.name, description: tool.description,
       inputSchema: tool.inputSchema, providerOptions: { openai: { namespace: toolNamespace } } };
   });
-  return { names, tools };
+  return { schemas, tools };
 }
 
 function planPrompt(call: Call, enabled: boolean, issued: ReadonlyMap<string, IssuedCall>): Call['prompt'] {
@@ -97,7 +97,7 @@ function planPrompt(call: Call, enabled: boolean, issued: ReadonlyMap<string, Is
           calls.add(part.toolCallId);
           content.push(...saved.reasoning, {
             type: 'tool-call', toolCallId: saved.part.toolCallId, toolName: saved.part.toolName,
-            input: JSON.parse(saved.part.input),
+            input: JSON.parse(saved.wireInput),
             providerOptions: { openai: { itemId: saved.itemId, namespace: toolNamespace.name } },
           });
         } else if (enabled && index < latest && part.type === 'tool-result') {
@@ -133,6 +133,45 @@ function jsonObject(value: unknown): Record<string, unknown> | undefined {
   if (Object.getOwnPropertySymbols(value).length ||
       Object.values(fields).some(field => !Object.hasOwn(field, 'value'))) return;
   return value as Record<string, unknown>;
+}
+
+// Mastra's pinned OpenAI schema compatibility pass marks originally optional
+// properties as required on the wire and records them in x-optional. Decode
+// that wire representation only for the admitted tool, before VICT validates.
+function restoreOptionalInput(value: unknown, schema: unknown): unknown {
+  const node = jsonObject(schema);
+  if (!node) return value;
+  if (node.type === 'array' && Array.isArray(value))
+    return value.map(item => restoreOptionalInput(item, node.items));
+  const fields = node.type === 'object' ? jsonObject(node.properties) : undefined;
+  const record = jsonObject(value);
+  if (!fields || !record) return value;
+  const optional = Array.isArray(node['x-optional']) ? node['x-optional'] : [];
+  const required = Array.isArray(node.required) ? node.required : [];
+  return Object.fromEntries(Object.entries(record).flatMap(([name, input]) => {
+    if (!Object.hasOwn(fields, name)) return [[name, input]];
+    const field = jsonObject(fields[name]);
+    // Only the exact nullable projection is reversible. Unknown, unmarked
+    // and originally required fields still reach the unchanged VICT parser.
+    const branches = field?.anyOf;
+    const nullable = Array.isArray(branches) && branches.length === 2 &&
+      branches.some(branch => {
+        const item = jsonObject(branch);
+        return item?.type === 'null' && Object.keys(item).length === 1;
+      });
+    if (nullable && optional.includes(name) && required.includes(name)) {
+      if (input === null) return [];
+      const original = branches.find(branch => jsonObject(branch)?.type !== 'null');
+      return [[name, restoreOptionalInput(input, original)]];
+    }
+    return [[name, restoreOptionalInput(input, field)]];
+  }));
+}
+
+function decodeToolInput(input: string, schema: unknown): string {
+  let value: unknown;
+  try { value = JSON.parse(input); } catch { return input; }
+  return JSON.stringify(restoreOptionalInput(value, schema));
 }
 
 function readSummaryEvent(value: unknown) {
@@ -300,7 +339,7 @@ export function createMastraChatGPTPlanTextModel(options: PlanModelOptions): Mas
       try {
         if (final || (call.toolChoice && !['auto', 'none'].includes(call.toolChoice.type)) ||
             (call.responseFormat && call.responseFormat.type !== 'text')) throw failed();
-        const { names, tools } = prepareTools(call, allowTools);
+        const { schemas, tools } = prepareTools(call, allowTools);
         const prompt = planPrompt(call, allowTools, issued);
         call.abortSignal?.throwIfAborted();
         requireChatGPTPlanDestination();
@@ -358,7 +397,7 @@ export function createMastraChatGPTPlanTextModel(options: PlanModelOptions): Mas
                 out.enqueue({ type: 'text-delta', id: part.id, delta: part.delta });
                 return;
               case 'reasoning-end': {
-                if (identityConfirmed && names.size) {
+                if (identityConfirmed && schemas.size) {
                   const state = part.providerMetadata?.openai;
                   const { itemId, reasoningEncryptedContent } = state ?? {};
                   if (typeof itemId === 'string' && typeof reasoningEncryptedContent === 'string' &&
@@ -372,11 +411,13 @@ export function createMastraChatGPTPlanTextModel(options: PlanModelOptions): Mas
               case 'tool-call': {
                 const state = part.providerMetadata?.openai;
                 if (!identityConfirmed || call.toolChoice?.type === 'none' || part.providerExecuted ||
-                    !names.has(part.toolName) || state?.namespace !== toolNamespace.name ||
+                    !schemas.has(part.toolName) || state?.namespace !== toolNamespace.name ||
                     typeof state.itemId !== 'string' || !part.toolCallId || issued.has(part.toolCallId) ||
                     stepCalls.some(saved => saved.part.toolCallId === part.toolCallId)) throw failed();
-                stepCalls.push({ itemId: state.itemId, reasoning: [...reasoning.values()],
-                  part: { type: 'tool-call', toolCallId: part.toolCallId, toolName: part.toolName, input: part.input } });
+                // Use the original wire arguments only for same-turn continuation.
+                const input = decodeToolInput(part.input, schemas.get(part.toolName));
+                stepCalls.push({ itemId: state.itemId, wireInput: part.input, reasoning: [...reasoning.values()],
+                  part: { type: 'tool-call', toolCallId: part.toolCallId, toolName: part.toolName, input } });
                 reasoning.clear();
                 return;
               }
