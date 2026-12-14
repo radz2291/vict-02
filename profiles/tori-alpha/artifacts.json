@@ -1,0 +1,33 @@
+{
+  "@mastra/core": {
+    "name": "@mastra/core",
+    "version": "1.88.0-alpha.10",
+    "url": "https://registry.npmjs.org/@mastra/core/-/core-1.88.0-alpha.10.tgz",
+    "integrity": "sha512-HKPV/Aa/lMP74o8F0xRYpfilF/CtPibtYPJXy5lXlA7pE8hiD9CU/XeJs7WTKvtKgYyTWOLir7XlRAf2/FpXXA==",
+    "sha256": "5d6353606fa27c379b2f37ea7b3a8d15ae8f28470ad394f0f4e271baf57dfd7c"
+  },
+  "@mastra/libsql": {
+    "version": "1.34.0-alpha.5.r0.2",
+    "path": ".r0-inputs/mastra-libsql-1.34.0-alpha.5.r0.2.tgz",
+    "sha256": "013f5cf4228ea02f84e72185b2b9a8f43e33957f4698bf87e7053a62a0d14851",
+    "integrity": "sha512-2xyowAyf0IwWvR/aJt0LUu0ZenjnsahruJ0Ne1XNnzqGk+8ZMQ47xOr2pOSVoCmC86dgkt2Lu6E8v1+lSm2LOg=="
+  },
+  "@mastra/memory": {
+    "version": "1.43.0-alpha.7.r0.4",
+    "path": ".r0-inputs/mastra-memory-1.43.0-alpha.7.r0.4.tgz",
+    "sha256": "ec9c4df43a94660eab556b6b2469922b49b0826133f947c4e2b388fcb6e8b3a4",
+    "integrity": "sha512-HM5CRV6PYjKIvea3AoLgFdpbxm8bX0BZZov9r5bjjBH+pUeLPvqgSRyZ6LFIsPaIjBvLnRV41JRNdZudyTx2/A=="
+  },
+  "@mastra/schema-compat": {
+    "integrity": "sha512-2JVRGO/rIwbim0v7Cxxo6rkMp84QKpdxPhU9sxxejSLi/79kR3JX7h7qd4fY5YZfW6RhW+rT6oEk081VCu9pfQ==",
+    "path": ".r0-inputs/mastra-schema-compat-1.4.3-alpha.0.tgz",
+    "sha256": "4ddf4a22647f5282abee58ae2048aa09d41b28fe1210807cbc83ab3b563914b3",
+    "version": "1.4.3-alpha.0"
+  },
+  "runed": {
+    "integrity": "sha512-FAXD0G36wtMiBTEZbYK9TXgpAukZMMuFtDx9u9OHtInsPLhFD+V+zrVxnVom9eC6T+Qins2rDdAIHK+S9aXKSg==",
+    "path": ".r0-inputs/runed-0.37.1-r0.1.tgz",
+    "sha256": "d865b5e20924d44f5a43f18e2382529066aa1f32e4eb37f7880a3c81423c7a4e",
+    "version": "0.37.1-r0.1"
+  }
+}
