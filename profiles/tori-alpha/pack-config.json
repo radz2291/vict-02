@@ -1,0 +1,56 @@
+{
+  "profile": "tori-alpha",
+  "sourceCommit": "efb28f27f6553b95346e11a9abb0eb4f3f41a673",
+  "versionSeedCommit": "3ab4301a25fce578337e6ebce9edd02d0fcca590",
+  "node": "v24.22.3",
+  "npm": "11.19.1",
+  "lockSha256": "a75955e40c7590cf5e48e137cce422b0ea6722bb381318a23a817582bc85fa3c",
+  "releaseVersion": "0.4.0-r0.alpha.3ab4301a",
+  "workspaces": {
+    "contracts": "packages/contracts",
+    "ui": "packages/ui",
+    "sdk": "packages/sdk",
+    "application": "packages/application",
+    "kernel": "packages/kernel",
+    "appdata-sqlite": "packages/appdata-sqlite",
+    "runtime": "packages/runtime",
+    "scaffolder": "packages/scaffolder",
+    "ui-svelte": "packages/ui-svelte",
+    "control": "packages/control",
+    "store-sqlite": "packages/store-sqlite",
+    "ui-ai-svelte": "packages/ui-ai-svelte",
+    "mastra": "packages/mastra",
+    "server": "packages/server",
+    "store-postgres": "packages/store-postgres"
+  },
+  "mastra": {
+    "@mastra/core": {
+      "version": "1.88.0-alpha.10",
+      "integrity": "sha512-HKPV/Aa/lMP74o8F0xRYpfilF/CtPibtYPJXy5lXlA7pE8hiD9CU/XeJs7WTKvtKgYyTWOLir7XlRAf2/FpXXA=="
+    },
+    "@mastra/libsql": {
+      "version": "1.34.0-alpha.5.r0.2",
+      "integrity": "sha512-2xyowAyf0IwWvR/aJt0LUu0ZenjnsahruJ0Ne1XNnzqGk+8ZMQ47xOr2pOSVoCmC86dgkt2Lu6E8v1+lSm2LOg=="
+    },
+    "@mastra/memory": {
+      "version": "1.43.0-alpha.7.r0.4",
+      "integrity": "sha512-HM5CRV6PYjKIvea3AoLgFdpbxm8bX0BZZov9r5bjjBH+pUeLPvqgSRyZ6LFIsPaIjBvLnRV41JRNdZudyTx2/A=="
+    },
+    "@mastra/schema-compat": {
+      "version": "1.4.3-alpha.0",
+      "integrity": "sha512-2JVRGO/rIwbim0v7Cxxo6rkMp84QKpdxPhU9sxxejSLi/79kR3JX7h7qd4fY5YZfW6RhW+rT6oEk081VCu9pfQ=="
+    },
+    "@mastra/observability": {
+      "version": "1.17.5",
+      "integrity": "sha512-V7W+b1YSNtIR6aMlIPL72RInIi1hOV0IfH39i2vYm4Q4sy3BWhpcVDmvvZKmX4VlH82Jmt81UuuYqfPac8UFug=="
+    },
+    "@mastra/pg": {
+      "version": "1.22.3",
+      "integrity": "sha512-NXRAzgSC39F9I7/lHOf6ul/xcaH5+HuQfTxF2Nzoo4nlVl9Agyf0RIDQ+ZPhH617J+NQOI14/fFaiwLzZooOqw=="
+    },
+    "pg": {
+      "version": "8.22.0",
+      "integrity": "sha512-8wih1vVIBMxoUM2oB4soJsD9tDnDpLv4OXBJ+EJzFsvycD+lfyIreC2gGHq78f8jbLLt+bvlPTFdFZfJkOuzAA=="
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "sourceCommit": "efb28f27f6553b95346e11a9abb0eb4f3f41a673",
+  "sourceTree": "48d293e4d1d649e0bcc769b380da22e6e8739d0e",
+  "versionSeedCommit": "3ab4301a25fce578337e6ebce9edd02d0fcca590",
+  "lockSha256": "a75955e40c7590cf5e48e137cce422b0ea6722bb381318a23a817582bc85fa3c",
+  "node": "v24.22.3",
+  "npm": "11.19.1",
+  "releaseVersion": "0.4.0-r0.alpha.3ab4301a",
+  "setDigest": "f363702b6ada1d0a9870d599e1032e9f27878fb4327d7ce17426cf4e5e2d92f0",
+  "installedPackageCount": 548,
+  "archiveCount": 14,
+  "linuxExactPackReceiptSha256": "5787c4a48104f556bf608b93acc63b90f767a3333b3e8bbce7683c924a756fc8"
+}

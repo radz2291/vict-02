@@ -36,3 +36,13 @@ node "$STABLE/profiles/tori-alpha/tools/project-alpha.mjs" \
 ```
 
 `RELEASE_VERSION` is `0.4.0-r0.alpha.` plus the reviewed seed's exact eight-character prefix. The tool emits 15 selected build workspaces (one is an unpacked build peer). An alpha lock belongs **only** in that clone, never in the stable root. Use the independently qualified frozen alpha lock or resolve a new candidate with the exact npm version and compare it to the reviewed graph before accepting it. A seeded lock is not proof of installability. Require a genuine clean `npm ci --ignore-scripts`, validate real runtime identity/peer placement and tool boundaries, and pack the 14 selected archives using the reviewed alpha pack configuration and receipt. A package set cannot be claimed from source replay alone. The emitted package archives are local verification artifacts, not npm publications. Do not pass private credentials or production configuration to this workflow.
+
+### Frozen qualified projection
+
+After creating the two clean checkouts and hydrating the four archive inputs as above, prepare the exact alpha projection with:
+
+```sh
+bash "$STABLE/profiles/tori-alpha/prepare-frozen-alpha.sh" "$CLEAN_SEED" "$INSTALL_CLONE"
+```
+
+This verifies the inputs and copies the tracked **lock bytes** without running npm install or resolving new versions. Lock SHA-256: `a75955e40c7590cf5e48e137cce422b0ea6722bb381318a23a817582bc85fa3c`. It recreates the exact projected commit/tree in `qualified-projection.json` with a clean detached checkout. Run `npm ci --ignore-scripts` there with isolated npm configuration (not at the stable root), then run this profile's `tools/pack.mjs` with `pack-config.json`, the exact npm CLI path, and a fresh output location outside both checkout roots. The recorded qualification was a clean Linux install and a 14-package build. The receipt hash identifies that evidence and is not a dependency.
