@@ -122,6 +122,7 @@ function baseArtifacts(
 
 interface ComposeOptions {
   readonly script?: NonNullable<Parameters<typeof createDeterministicOfflineModel>[0]>['script'];
+  readonly governedSkills?: Parameters<typeof MastraProductAgent.create>[1]['governedSkills'];
   readonly turnPolicy?: { readonly maxSteps: number; readonly maxToolCalls: number };
   readonly generation?: {
     readonly temperature?: number;
@@ -175,6 +176,7 @@ async function compose(options: ComposeOptions = {}): Promise<{
     store: dedicated.store,
     threadCoordinator: new MastraThreadCoordinator(),
     modelFactory: options.modelFactory ?? (() => fixture),
+    ...(options.governedSkills ? { governedSkills: options.governedSkills } : {}),
     ...(options.tracing !== undefined ? { tracing: options.tracing } : {}),
   });
   return {
@@ -377,6 +379,81 @@ describe('model factory invocation and identity correspondence', () => {
       await close();
     }
   });
+});
+
+it('uses skill context in the admitted provider steps and preserves only ordinary history on a warm turn', async () => {
+  const instruction = 'Build a fictional log. FIXTURE_EPHEMERAL_BUILDER_INSTRUCTIONS';
+  const reference = 'FIXTURE_EPHEMERAL_REFERENCE';
+  const threadId = 'vict-conv-governed-skills-fixture';
+  const input = 'Build a fictional log';
+  const ordinary = 'Say hello';
+  const model = createDeterministicOfflineModel({ script: {
+    [input]: { kind: 'tool-chain', calls: [
+      { toolName: 'search_skills', args: { query: 'fictional log' } },
+      { toolName: 'load_skill', args: { skillName: 'fixture-builder' } },
+      { toolName: 'skill_read', args: { skillName: 'fixture-builder', path: 'workflow.md' } },
+    ], thenText: 'Finished the fictional fixture.' },
+    [ordinary]: { kind: 'text', text: 'Hello from the warm conversation.' },
+  } });
+  const prompts: string[] = [];
+  let enabled = true;
+  const { agent, activation, store, close } = await compose({
+    modelFactory: () => ({
+      ...model,
+      async doStream(options: Parameters<typeof model.doStream>[0]) {
+        prompts.push(JSON.stringify(options.prompt));
+        return model.doStream(options);
+      },
+    }),
+    turnPolicy: { maxSteps: 10, maxToolCalls: 8 },
+    governedSkills: {
+      workspaceId: 'workspace-fixture',
+      admit: scope => enabled && scope.actorId === 'actor-a' && scope.threadId === threadId ? {
+        scope,
+        skills: [{
+          name: 'fixture-builder', extensionId: 'fixture.builder', revision: '1',
+          description: 'Build a fictional log.', instructions: instruction,
+          references: { 'workflow.md': reference },
+        }],
+        stillCurrent: () => enabled,
+      } : undefined,
+    },
+  });
+  try {
+    const first = await agent.runTurn({ turnId: 'turn-skill-fixture', threadId, actorId: 'actor-a', input }, { activation });
+    expect(first.status).toBe('completed');
+    expect(first.text).toBe('Finished the fictional fixture.');
+    expect(prompts[0]).not.toContain(instruction);
+    expect(prompts.some(prompt => prompt.includes(instruction) && prompt.includes(reference))).toBe(true);
+    const memory = await store.getStore('memory');
+    const before = JSON.stringify(await memory!.listMessages({ threadId }));
+    expect(before).toContain(input);
+    expect(before).toContain(first.text);
+    expect(before).not.toContain(instruction);
+    expect(before).not.toContain(reference);
+
+    const nextPrompt = prompts.length;
+    const next = await agent.runTurn({
+      turnId: 'turn-skill-fixture-warm', threadId, actorId: 'actor-a', input: ordinary,
+    }, { activation });
+    expect(next.status).toBe('completed');
+    expect(next.text).toBe('Hello from the warm conversation.');
+    expect(prompts[nextPrompt]).toContain(first.text);
+    expect(prompts[nextPrompt]).not.toContain(instruction);
+    expect(prompts[nextPrompt]).not.toContain(reference);
+
+    enabled = false;
+    const disabledPrompt = prompts.length;
+    const disabled = await agent.runTurn({
+      turnId: 'turn-skill-fixture-disabled', threadId, actorId: 'actor-a', input: ordinary,
+    }, { activation });
+    expect(disabled.status).toBe('completed');
+    expect(prompts[disabledPrompt]).toContain(first.text);
+    expect(prompts[disabledPrompt]).not.toContain(instruction);
+    expect(prompts[disabledPrompt]).not.toContain(reference);
+  } finally {
+    await close();
+  }
 });
 
 describe('generation-setting propagation through the pinned model boundary', () => {

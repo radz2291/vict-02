@@ -16,6 +16,8 @@
  * (OPEN-015 stays open).
  */
 
+export type { GovernedSkill, GovernedSkillAdmission, GovernedSkillPolicy, GovernedSkillScope } from './governed-skills.js';
+
 // ---- Adapter compatibility marker + version-upgrade harness (MSTR-002) -----
 export {
   MASTRA_ADAPTER_ID,
