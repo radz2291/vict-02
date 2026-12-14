@@ -18,6 +18,18 @@
 
 export type { GovernedSkill, GovernedSkillAdmission, GovernedSkillPolicy, GovernedSkillScope } from './governed-skills.js';
 
+export { createMastraProviderCapabilityResolver, mastraProviderMeetsRequirements } from './provider-capabilities.js';
+export type {
+  MastraProviderCapability,
+  MastraCapabilityStatus,
+  MastraProviderConnectionState,
+  MastraProviderModelIdentity,
+  MastraProviderTransportCapabilities,
+  MastraProviderCapabilityEvidence,
+  MastraProviderCapabilityQuery,
+  MastraProviderCapabilityDecision,
+} from './provider-capabilities.js';
+
 // ---- Adapter compatibility marker + version-upgrade harness (MSTR-002) -----
 export {
   MASTRA_ADAPTER_ID,
