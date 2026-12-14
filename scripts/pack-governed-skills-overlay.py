@@ -58,11 +58,28 @@ def patch_adapter(text):
     return text
 
 
+def patch_guarded_windows_storage(text):
+    # The accepted guarded store is part of the audited binary-overlay base.
+    # Keep its mmap setting scoped to Windows guarded trees. SQLite on Windows
+    # can report successful VACUUM with the old physical tail still mapped.
+    if text.count("const guarded = options.experimentalGuardedConversationTree;") != 1:
+        raise ValueError("Audited guarded storage predicate differed.")
+    return replacement(
+        text,
+        "        retention: retention,\n    });",
+        "        retention: retention,\n"
+        "        ...(guarded && process.platform === 'win32' ? { localPragmas: { mmapSize: 0 } } : {}),\n"
+        "    });",
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base_archive", type=Path)
     parser.add_argument("compiled_skill_dir", type=Path)
     parser.add_argument("output_archive", type=Path)
+    parser.add_argument("--windows-guarded-compaction", action="store_true",
+                        help="Keep the guarded Windows SQLite file unmapped for cold compaction.")
     args = parser.parse_args()
     source = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     baseline = args.base_archive.read_bytes()
@@ -87,6 +104,8 @@ def main():
             "export type { GovernedSkill, GovernedSkillAdmission, GovernedSkillPolicy, "
             "GovernedSkillScope } from './governed-skills.js';\n" + text,
     }
+    if args.windows_guarded_compaction:
+        edits["storage.js"] = patch_guarded_windows_storage
     changes = []
     for filename, patch in edits.items():
         name = "package/dist/" + filename
