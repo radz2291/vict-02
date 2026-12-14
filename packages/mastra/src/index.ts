@@ -24,6 +24,7 @@ export type {
   MastraCapabilityStatus,
   MastraProviderConnectionState,
   MastraProviderModelIdentity,
+  MastraProviderTransportCapabilities,
   MastraProviderCapabilityEvidence,
   MastraProviderCapabilityQuery,
   MastraProviderCapabilityDecision,

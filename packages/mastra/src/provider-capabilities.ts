@@ -17,6 +17,8 @@ export interface MastraProviderCapabilityEvidence extends MastraProviderModelIde
   }> | 'unsupported';
 }
 
+export type MastraProviderTransportCapabilities = Pick<MastraProviderCapabilityEvidence, 'nativeTools' | 'thinking'>;
+
 export interface MastraProviderCapabilityQuery extends MastraProviderModelIdentity {
   /** The trusted host recognized this model on its installed adapter. */
   readonly chatRegistered: boolean;

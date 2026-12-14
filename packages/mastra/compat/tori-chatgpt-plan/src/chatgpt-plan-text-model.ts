@@ -1,6 +1,8 @@
 import { ModelRouterLanguageModel, ModelsDevGateway } from '@mastra/core/llm';
 import type { MastraProviderSummaryPart, MastraProviderSummarySource } from './provider-summary.js';
 
+import type { MastraProviderTransportCapabilities } from './provider-capabilities.js';
+
 type Call = Parameters<ModelRouterLanguageModel['doStream']>[0];
 type NativeStream = Awaited<ReturnType<ModelRouterLanguageModel['doStream']>>;
 type Part = NativeStream['stream'] extends ReadableStream<infer P> ? P : never;
@@ -222,24 +224,56 @@ function createSummaryCapture(accept: (part: MastraProviderSummaryPart) => void,
   };
 }
 
+type PlanModelOptions = {
+  readonly modelId: string;
+  readonly resolveAccessToken: (signal?: AbortSignal) => Promise<string>;
+  readonly summarySource?: MastraProviderSummarySource;
+  readonly allowNamespacedTools?: boolean;
+  readonly onSummaryDiagnostic?: (diagnostic: MastraChatGPTPlanSummaryDiagnostic) => void;
+};
+
+function planFeatures(options: Pick<PlanModelOptions, 'modelId' | 'allowNamespacedTools' | 'summarySource'>) {
+  const qualified = options.modelId === candidateSummaryModel;
+  return {
+    tools: qualified && options.allowNamespacedTools === true,
+    summarySource: qualified ? options.summarySource : undefined,
+  };
+}
+
+/** One installed adapter configuration backs both model preparation and capability evidence. */
+export function createMastraChatGPTPlanModelAdapter(options: {
+  readonly allowNamespacedTools?: boolean;
+  readonly summary?: Readonly<{ modelId: string; source: MastraProviderSummarySource }>;
+} = {}) {
+  const { allowNamespacedTools, summary } = options;
+  const summaryModel = summary?.modelId;
+  const summarySource = summary?.source;
+  const configure = (modelId: string) => ({
+    modelId, allowNamespacedTools, summarySource: modelId === summaryModel ? summarySource : undefined,
+  });
+  return Object.freeze({
+    describeModel(modelId: string): MastraProviderTransportCapabilities & { readonly thinkingSource?: MastraProviderSummarySource } {
+      const installed = planFeatures(configure(modelId));
+      return {
+        nativeTools: installed.tools ? 'supported' : 'unsupported',
+        thinking: installed.summarySource ? { format: 'summary', availability: 'all-turns' } : 'unsupported',
+        ...(installed.summarySource ? { thinkingSource: installed.summarySource } : {}),
+      };
+    },
+    prepare(input: Pick<PlanModelOptions, 'modelId' | 'resolveAccessToken' | 'onSummaryDiagnostic'>) {
+      return createMastraChatGPTPlanTextModel({ ...input, ...configure(input.modelId) });
+    },
+  });
+}
+
 /** Text-only by default. A route-qualified summary may leave via the private
  * transient source only. Keep the exact approved endpoint and decoder in
  * Mastra's installed OpenAI provider. Never forward private model parts into
  * Mastra agent memory or trace data. This does not sign in, refresh, or bill. */
-export function createMastraChatGPTPlanTextModel(options: {
-  readonly modelId: string;
-  /** Trusted local resolver from completed app-specific ChatGPT consent. */
-  readonly resolveAccessToken: (signal?: AbortSignal) => Promise<string>;
-  /** Off unless the admitted turn has the exact summary source configured. */
-  readonly summarySource?: MastraProviderSummarySource;
-  /** Trusted host opt-in. Allocate one model instance per admitted turn. */
-  readonly allowNamespacedTools?: boolean;
-  /** Optional, content-free observation. Never enables summary capture. */
-  readonly onSummaryDiagnostic?: (diagnostic: MastraChatGPTPlanSummaryDiagnostic) => void;
-}): MastraChatGPTPlanTextModel {
-  const { modelId, resolveAccessToken, summarySource, onSummaryDiagnostic } = options;
+export function createMastraChatGPTPlanTextModel(options: PlanModelOptions): MastraChatGPTPlanTextModel {
+  const { modelId, resolveAccessToken, onSummaryDiagnostic } = options;
+  const { tools: allowTools, summarySource } = planFeatures(options);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(modelId)) throw failed();
-  const allowTools = options.allowNamespacedTools === true && modelId === candidateSummaryModel;
   // Opaque provider continuation is held only by this turn's instance.
   const issued = new Map<string, IssuedCall>();
   let final = false;
@@ -276,7 +310,7 @@ export function createMastraChatGPTPlanTextModel(options: {
         const model = new ModelRouterLanguageModel(
           { providerId: 'openai', modelId, apiKey: token }, [new ChatGPTPlanResponsesGateway()],
         );
-        const acceptSummary = modelId === candidateSummaryModel ? summarySource?.forCurrentTurn() : undefined;
+        const acceptSummary = summarySource?.forCurrentTurn();
         const captureSummary = acceptSummary ? createSummaryCapture(acceptSummary, counts) : undefined;
         request = captureSummary ? 'requested' : modelId !== candidateSummaryModel ? 'unsupported-model' :
           summarySource ? 'source-not-ready' : 'not-configured';

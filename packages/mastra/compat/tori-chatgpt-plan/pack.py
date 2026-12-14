@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 BASE = "sha512-jpHWaqZ59CrDeVrjPIiSd4KEquZHIWkdLZjyxfuyXw3fD3kUO3RVzHyDyIUFuaam1U45AerjWRL9NnZHH7XqkQ=="
 MODULE = "chatgpt-plan-text-model"
-MODULES = (MODULE, "provider-capabilities")
+MODULES = (MODULE, "provider-capabilities", "router-capability-evidence")
 OUTPUTS = tuple(f"package/dist/{module}.{suffix}" for module in MODULES for suffix in ("js", "js.map", "d.ts"))
 
 
@@ -47,10 +47,11 @@ def build(base, modules, compiler, node, work):
         if path.parent.as_posix() == "package/lib":
             (work / "typescript" / path.name).write_bytes(data)
     (work / "src").mkdir()
-    for module in ("compatibility", "provider-summary", "public-reasoning"):
+    for module in ("compatibility", "provider-summary", "public-reasoning", "zai-coding-plan-reasoning"):
         name = module + ".d.ts"
         (work / "src" / name).write_bytes(base[f"package/dist/{name}"][1])
-    shutil.copyfile(HERE / "src" / f"{MODULE}.ts", work / "src" / f"{MODULE}.ts")
+    for module in (MODULE, "router-capability-evidence"):
+        shutil.copyfile(HERE / "src" / f"{module}.ts", work / "src" / f"{module}.ts")
     shutil.copyfile(HERE.parents[1] / "src/provider-capabilities.ts", work / "src/provider-capabilities.ts")
     (work / "package.json").write_text('{"type":"module"}', encoding="utf-8")
     config = json.loads((HERE / "tsconfig.json").read_bytes())
@@ -90,10 +91,13 @@ def main():
     source_index = (HERE.parents[1] / "src/index.ts").read_text(encoding="utf-8")
     exports = source_index[source_index.index("export { createMastraProviderCapabilityResolver"):
                            source_index.index("// ---- Adapter compatibility marker")]
+    compat_exports = """export { createMastraChatGPTPlanModelAdapter } from './chatgpt-plan-text-model.js';
+export { describeMastraRouterModelCapabilities } from './router-capability-evidence.js';
+"""
     for name, prefix in (("package/dist/index.js", exports.splitlines()[0]),
                          ("package/dist/index.d.ts", exports.strip())):
         mode, data = files[name]
-        files[name] = mode, prefix.encode("utf-8") + b"\n" + data
+        files[name] = mode, (compat_exports + prefix).encode("utf-8") + b"\n" + data
     with args.output.open("xb") as target:
         with gzip.GzipFile(filename="", fileobj=target, mode="wb", mtime=0) as compressed:
             with tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as archive:

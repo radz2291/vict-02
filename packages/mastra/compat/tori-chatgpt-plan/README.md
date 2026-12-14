@@ -13,9 +13,13 @@ exact installed route, provider and model. An unrecognized route, alternate
 endpoint or missing qualification cannot inherit support. Connection state
 stays explicit. Even a supported capability requires an enabled, properly
 scoped connection, valid provider authorization, current agent assignment and
-VICT effect approval. The host supplies installed evidence and uses this
-decision for both admission and presentation. A display fact can further
-limit Thinking to tool-free calls.
+VICT effect approval. The host reads evidence from the installed adapter and
+uses the resolver for both admission and presentation. The same immutable Plan
+adapter options configure the model and describe its tool and summary support.
+The host must bind the exact approved display source for an advertised Thinking
+format. The router descriptor checks the pinned provider endpoint and model
+against the installed Mastra registry. Coding Plan Thinking requires the exact
+native source and remains tool-free.
 
 The open-source SIWC contract supports namespaced functions via public
 Responses. The pinned Mastra Core `1.88.0-alpha.10` gateway already includes

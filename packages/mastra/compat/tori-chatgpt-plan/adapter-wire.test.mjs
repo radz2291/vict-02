@@ -168,13 +168,15 @@ test('installed SIWC Responses adapter', { timeout: 30_000 }, async t => {
   const entry = resolveInstalled('@victframework/mastra');
   const packagePath = relative(join(consumerRoot, 'node_modules', '@victframework', 'mastra'), entry);
   assert.ok(!isAbsolute(packagePath) && !packagePath.startsWith('..' + sep));
-  const { createMastraChatGPTPlanTextModel } = await import(pathToFileURL(entry).href);
-  const createModel = options => createMastraChatGPTPlanTextModel({
-    modelId,
-    resolveAccessToken: async () => syntheticToken,
-    allowNamespacedTools: true,
-    ...options,
-  });
+  const { createMastraChatGPTPlanModelAdapter } = await import(pathToFileURL(entry).href);
+  const createModel = options => {
+    const summary = options?.summarySource ? { modelId, source: options.summarySource } : undefined;
+    const adapter = createMastraChatGPTPlanModelAdapter({ allowNamespacedTools: true, summary });
+    assert.equal(adapter.describeModel(modelId).nativeTools, 'supported');
+    assert.equal(adapter.describeModel(modelId).thinkingSource, summary?.source);
+    assert.deepEqual(adapter.describeModel('gpt-6.1-sol'), { nativeTools: 'unsupported', thinking: 'unsupported' });
+    return adapter.prepare({ modelId, resolveAccessToken: async () => syntheticToken });
+  };
 
   await t.test('matches the final namespaced call and keeps reasoning inside its continuation', async t => {
     const requests = installIntercept(t, providerToolCall(), providerReply());
@@ -231,7 +233,9 @@ test('installed SIWC Responses adapter', { timeout: 30_000 }, async t => {
   await t.test('default adapter refuses SDK tools before credentials or fetch and can still reply', async t => {
     const requests = installIntercept(t, providerReply());
     let tokenReads = 0;
-    const model = createMastraChatGPTPlanTextModel({
+    const adapter = createMastraChatGPTPlanModelAdapter();
+    assert.deepEqual(adapter.describeModel(modelId), { nativeTools: 'unsupported', thinking: 'unsupported' });
+    const model = adapter.prepare({
       modelId,
       resolveAccessToken: async () => {
         tokenReads++;

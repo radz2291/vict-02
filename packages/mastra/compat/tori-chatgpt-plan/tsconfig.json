@@ -25,6 +25,7 @@
   },
   "files": [
     "src/chatgpt-plan-text-model.ts",
-    "src/provider-capabilities.ts"
+    "src/provider-capabilities.ts",
+    "src/router-capability-evidence.ts"
   ]
 }
