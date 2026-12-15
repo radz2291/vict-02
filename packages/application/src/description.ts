@@ -270,6 +270,9 @@ export function projectNativeApplicationDescription(
   const nativeFragment = native
     ? facts.fragment('host', 'native-binding', '1', native.digest)
     : undefined;
+  const ownerCommandFragment = native?.targets.some((target) => target.kind === 'owner-command')
+    ? facts.fragment('host', 'native-owner-command', '1', native.digest)
+    : undefined;
   const e = (kind: DescriptionKind, id: string, scope = root) =>
     structuralKey(facts.app, kind, scope, id);
   const src = facts.fragment(
@@ -332,7 +335,16 @@ export function projectNativeApplicationDescription(
       );
   }
   for (const action of Object.values(plan.actions))
-    facts.entity('action', root, action.id, src, action.revision, actionMeanings[action.kind]);
+    facts.entity(
+      'action',
+      root,
+      action.id,
+      src,
+      action.revision,
+      nativeTargets.get(action.id)?.kind === 'owner-command'
+        ? 'Irreversible owner command requiring a confirmed Control receipt.'
+        : actionMeanings[action.kind],
+    );
   for (const view of Object.values(plan.views)) facts.entity('view', root, view.viewId, src);
   for (const form of Object.values(plan.forms)) facts.entity('form', root, form.formId, src);
   plan.routes.forEach(({ route }, index) => {
@@ -364,9 +376,11 @@ export function projectNativeApplicationDescription(
           effect === 'read' ? 'reads' : 'writes',
           key,
           e('resource', action.resourceId),
-          nativeTargets.get(action.id)?.kind === 'mutation' && nativeFragment
-            ? nativeFragment
-            : src,
+          nativeTargets.get(action.id)?.kind === 'owner-command' && ownerCommandFragment
+            ? ownerCommandFragment
+            : nativeTargets.get(action.id)?.kind === 'mutation' && nativeFragment
+              ? nativeFragment
+              : src,
         );
       } else {
         facts.relation('binds', key, e('resource', action.resourceId), src);
@@ -377,7 +391,7 @@ export function projectNativeApplicationDescription(
           reasonCode: 'SOURCE_UNAVAILABLE',
         });
       }
-      if (nativeTargets.get(action.id)?.kind !== 'mutation')
+      if (!['mutation', 'owner-command'].includes(nativeTargets.get(action.id)?.kind ?? ''))
         facts.relation('binds', key, boundary, src);
     } else if (action.kind === 'local') facts.relation('binds', key, boundary, src);
     else if (action.kind === 'capability') {

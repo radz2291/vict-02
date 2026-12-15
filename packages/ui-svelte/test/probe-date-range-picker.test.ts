@@ -14,15 +14,25 @@
  *     range, and the displayed selection must agree with the emitted state;
  *   - end-only mounts keep the end displayed with placeholders on start.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import CatalogDateRangePicker from '../src/catalog/components/CatalogDateRangePicker.svelte';
 import CatalogRangeCalendar from '../src/catalog/components/CatalogRangeCalendar.svelte';
 import type { UiSvelteComponentIO } from '../src/document/extensions.js';
 
 const cleanups: (() => void | Promise<void>)[] = [];
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0)) void cleanup();
+beforeEach(() => {
+  // Empty/partial ranges open to today. Keep October 2026 on screen without
+  // virtualizing focus, intervals or Svelte's scheduling.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 9, 16, 12));
+});
+afterEach(async () => {
+  try {
+    await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 function ioCap(log: { name: string; value: unknown }[]): UiSvelteComponentIO {

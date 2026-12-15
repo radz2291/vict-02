@@ -39,14 +39,19 @@ export const MASTRA_ADAPTER_ID = '@victframework/mastra';
  * exceed 2048 characters within the unchanged serialized UTF-8 budget.
  * An early aggregate-budget impossibility check still bounds leaf allocation.
  */
-export const MASTRA_ADAPTER_REVISION = '6';
+export const MASTRA_ADAPTER_REVISION = '12-r0-local';
 
-/** Exact pinned Mastra package versions used by this adapter. */
+/** Exact Tori R0 runtime versions, not the historical hosted/stable profile.
+ * The three local prereleases are built from pinned maintained source; schema
+ * compatibility and observability are integrity-pinned external artifacts.
+ * No existing activation or owner workspace is silently migrated.
+ */
 export const MASTRA_PINNED_VERSIONS = {
-  '@mastra/core': '1.64.0',
-  '@mastra/memory': '1.28.2',
-  '@mastra/libsql': '1.22.3',
+  '@mastra/core': '1.88.0-alpha.10',
+  '@mastra/memory': '1.43.0-alpha.7.r0.4',
+  '@mastra/libsql': '1.34.0-alpha.5.r0.2',
   '@mastra/observability': '1.17.5',
+  '@mastra/schema-compat': '1.4.3-alpha.0',
 } as const;
 
 export type MastraPinnedPackageName = keyof typeof MASTRA_PINNED_VERSIONS;
@@ -67,7 +72,7 @@ export const MASTRA_ADAPTER_COMPATIBILITY: Readonly<{
   runtimePackages: Object.freeze({ ...MASTRA_PINNED_VERSIONS }),
 });
 
-/** Additive hosted profile. Existing local activation identities stay unchanged. */
+/** Postgres entrypoints in this package use the same R0 peer set, not the historical stable-host lock. */
 export const MASTRA_POSTGRES_PINNED_VERSIONS = Object.freeze({
   ...MASTRA_PINNED_VERSIONS,
   '@mastra/pg': '1.22.3',
@@ -138,6 +143,10 @@ export const MASTRA_LICENSE_BOUNDARIES: Readonly<
   '@mastra/observability': {
     license: 'Apache-2.0',
     registry: 'https://registry.npmjs.org/@mastra/observability',
+  },
+  '@mastra/schema-compat': {
+    license: 'Apache-2.0',
+    registry: 'https://registry.npmjs.org/@mastra/schema-compat',
   },
 });
 

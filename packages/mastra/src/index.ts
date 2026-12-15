@@ -16,6 +16,8 @@
  * (OPEN-015 stays open).
  */
 
+export type { GovernedSkill, GovernedSkillAdmission, GovernedSkillPolicy, GovernedSkillScope } from './governed-skills.js';
+
 // ---- Adapter compatibility marker + version-upgrade harness (MSTR-002) -----
 export {
   MASTRA_ADAPTER_ID,
@@ -63,6 +65,8 @@ export type {
   MastraAdapterErrorCode,
   MastraAdapterMetadata,
   MastraProductAgentConfig,
+  MastraSharedConversationBinding,
+  MastraSharedConversationMessage,
   MastraTracingPolicy,
 } from './adapter.js';
 
@@ -140,8 +144,12 @@ export type {
 } from './delivery-snapshot.js';
 
 // ---- Turn executor composition (Stage 06B) -----------------------------------
-export { composeMastraTurnExecutor } from './turn-executor.js';
-export type { MastraTurnComposition, MastraTurnExecutorDeps } from './turn-executor.js';
+export { composeMastraTurnExecutor, prepareMastraTurnExecutor } from './turn-executor.js';
+export type {
+  MastraTurnComposition,
+  MastraTurnExecutorDeps,
+  PreparedMastraTurnExecutor,
+} from './turn-executor.js';
 
 // ---- Dedicated storage (MSTR-003, §8.2 envelope) ----------------------------
 export {
@@ -162,6 +170,7 @@ export {
   VictMastraPostgresError,
 } from './postgres-storage.js';
 export type {
+  MastraPostgresCoordination,
   PostgresMastraStoreOptions,
   DedicatedPostgresMastraStore,
 } from './postgres-storage.js';
@@ -215,3 +224,47 @@ export { inputValidationFeedback as formatInputValidationFeedback } from './inpu
 export type { NativeRecallAccessPolicy } from './native-recall.js';
 
 export type { NativeMemoryAuthority, NativeMemorySourceAuthority } from './postgres-storage.js';
+
+export { checkMastraRouterModel, listMastraRouterProviders, MastraRouterBindingError, prepareMastraRouterModelFactory } from './provider-model.js';
+export type { MastraRouterConnection, MastraRouterProviderOption } from './provider-model.js';
+
+export { createMastraProviderSummarySource } from './provider-summary.js';
+export type {
+  MastraProviderSummarySource,
+  MastraProviderSummaryBinding,
+  MastraProviderSummaryPart,
+  MastraReasoningRoute,
+} from './provider-summary.js';
+
+export { createMastraChatGPTPlanTextModel, createMastraChatGPTPlanModelAdapter } from './chatgpt-plan-text-model.js';
+export type { MastraChatGPTPlanTextModel } from './chatgpt-plan-text-model.js';
+
+export { checkMastraCompatibleModel, CUSTOM_OPENAI_COMPATIBLE_PROVIDER, normalizeMastraCompatibleEndpoint, prepareMastraCompatibleModelFactory } from './custom-provider.js';
+export { createMastraConversationBranchPort, VictMastraBranchError } from './conversation-branch.js';
+export type { MastraConversationBranchOptions, MastraBranchMessage, MastraBranchRelation } from './conversation-branch.js';
+
+export { readMastraRouterReasoningCatalog, type MastraRouterReasoningCatalog, type MastraRouterReasoningOption } from './router-reasoning-catalog.js';
+
+export { getMastraZaiCodingPlanReasoning } from './zai-coding-plan-reasoning.js';
+
+export { createMastraProviderCapabilityResolver, mastraProviderMeetsRequirements } from './provider-capabilities.js';
+export type { MastraProviderCapability, MastraCapabilityStatus, MastraProviderConnectionState, MastraProviderModelIdentity, MastraProviderCapabilityEvidence, MastraProviderTransportCapabilities, MastraProviderCapabilityQuery, MastraProviderCapabilityDecision } from './provider-capabilities.js';
+export { describeMastraRouterModelCapabilities } from './router-capability-evidence.js';
+
+export { strictSharedWorkingMemoryEgress } from './shared-working-memory.js';
+export type { SharedWorkingMemoryAdmission, SharedWorkingMemoryPolicy, SharedWorkingMemoryScope } from './shared-working-memory.js';
+
+export { governedFileContextRoute, governedPdfFileContextRoute, governedPdfFileContext, snapshotGovernedPdf } from './governed-file-context.js';
+export type { GovernedFileContextPermit, GovernedFileContextRead, GovernedFileContextScope } from './governed-file-context.js';
+export type { MastraSelectedFilePolicy } from './adapter.js';
+
+export {governedToolSearchTools, type GovernedToolSearchPolicy, type GovernedToolSearchScope, type GovernedToolSearchAdmission, type GovernedToolSearchHelper} from './governed-tool-search.js';
+export {governedSkillToolNames} from './governed-skills.js';
+
+export { governedPngFileContext, snapshotGovernedPng } from './governed-png-file.js';
+
+export {
+  probeVictReadOnlyMcpFixture,
+  type VictReadOnlyMcpFixtureObservation,
+  type VictReadOnlyMcpFixtureTransport,
+} from './mcp-read-only-fixture.js';

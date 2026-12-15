@@ -55,6 +55,25 @@ export {
   validateAgentStreamWireEnvelope,
   assertAgentStreamWireEnvelope,
 } from './agent-stream.js';
+
+// Optional, transient user-visible reasoning. Never a v1 agent-stream kind.
+export {
+  AGENT_REASONING_SCHEMA,
+  AGENT_REASONING_MAX_DELTA,
+  AGENT_REASONING_DISPLAY_KINDS,
+  AGENT_REASONING_OUTCOMES,
+  isAgentReasoningDisplayKind,
+  isAgentReasoningDelta,
+  parseAgentReasoningEvent,
+} from './agent-reasoning.js';
+export type {
+  AgentReasoningDisplayKind,
+  AgentReasoningOutcome,
+  AgentReasoningScope,
+  AgentReasoningPayload,
+  AgentReasoningEvent,
+  AgentReasoningParseResult,
+} from './agent-reasoning.js';
 export type {
   AgentStreamContext,
   AgentStreamEvent,

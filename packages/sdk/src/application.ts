@@ -796,10 +796,21 @@ export interface ReleaseDataAdapter {
   readonly revision: string;
 }
 
-/** Activation binding of a release: an exact reference OR an explicit policy. */
+export interface ReleaseGraphActivationReference {
+  readonly graphId: string;
+  readonly activationVersion: string;
+}
+
+/** Exact single binding, exact native composition, or explicit selection policy. */
 export type ReleaseActivation =
   | { readonly kind: 'reference'; readonly activationVersion: string }
-  | { readonly kind: 'policy'; readonly selection: 'latest' };
+  | { readonly kind: 'policy'; readonly selection: 'latest' }
+  | {
+      readonly kind: 'references';
+      readonly references: readonly ReleaseGraphActivationReference[];
+      /** Digest-derived identity of the exact prepared composition. */
+      readonly compositionVersion: string;
+    };
 
 /** Provenance metadata that is safe to serialize (never secrets, never machine paths). */
 export interface ReleaseProvenance {

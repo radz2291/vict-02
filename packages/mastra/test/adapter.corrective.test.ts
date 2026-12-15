@@ -122,6 +122,7 @@ function baseArtifacts(
 
 interface ComposeOptions {
   readonly script?: NonNullable<Parameters<typeof createDeterministicOfflineModel>[0]>['script'];
+  readonly governedSkills?: Parameters<typeof MastraProductAgent.create>[1]['governedSkills'];
   readonly turnPolicy?: { readonly maxSteps: number; readonly maxToolCalls: number };
   readonly generation?: {
     readonly temperature?: number;
@@ -154,6 +155,8 @@ async function compose(options: ComposeOptions = {}): Promise<{
   const registry = new AgentProfileRegistry({ resolveCapabilityRevision: () => true });
   registry.installArtifacts(baseArtifacts(options.helperOverrides, options.guardrail));
   const base = validProfileInput();
+  if (base.turnPolicy.mode !== undefined)
+    throw Error('Corrective fixture requires a bounded policy');
   registry.registerProfile({
     ...base,
     helperTools: [
@@ -166,6 +169,7 @@ async function compose(options: ComposeOptions = {}): Promise<{
         : base.turnPolicy,
     generation: options.generation ?? base.generation,
     ...(options.extraProfileChains ?? {}),
+    ...(options.governedSkills ? { adapter: { ...base.adapter, runtimePackages: MASTRA_ADAPTER_COMPATIBILITY.runtimePackages } } : {}),
   });
   const activation = registry.activateAgentProfile({ id: base.id, revision: base.revision });
   const fixture = createDeterministicOfflineModel({
@@ -175,6 +179,7 @@ async function compose(options: ComposeOptions = {}): Promise<{
     store: dedicated.store,
     threadCoordinator: new MastraThreadCoordinator(),
     modelFactory: options.modelFactory ?? (() => fixture),
+    ...(options.governedSkills ? { governedSkills: options.governedSkills } : {}),
     ...(options.tracing !== undefined ? { tracing: options.tracing } : {}),
   });
   return {
@@ -377,6 +382,89 @@ describe('model factory invocation and identity correspondence', () => {
       await close();
     }
   });
+});
+
+it('uses skill context in the admitted provider steps and preserves only ordinary history on a warm turn', async () => {
+  const instruction = 'Build a fictional log. FIXTURE_EPHEMERAL_REHEARSAL_INSTRUCTIONS';
+  const reference = 'FIXTURE_EPHEMERAL_REFERENCE';
+  const threadId = 'vict-conv-governed-skills-fixture';
+  const input = 'Build a fictional log';
+  const ordinary = 'Say hello';
+  const model = createDeterministicOfflineModel({ script: {
+    [input]: { kind: 'tool-chain', calls: [
+      { toolName: 'search_skills', args: { query: 'fictional log' } },
+      { toolName: 'load_skill', args: { skillName: 'fixture-rehearsal' } },
+      { toolName: 'skill_read', args: { skillName: 'fixture-rehearsal', path: 'workflow.md' } },
+    ], thenText: 'Finished the fictional fixture.' },
+    [ordinary]: { kind: 'text', text: 'Hello from the warm conversation.' },
+  } });
+  const prompts: string[] = [];
+  const advertisedTools: string[][] = [];
+  let enabled = true;
+  const { agent, activation, store, close } = await compose({
+    modelFactory: () => ({
+      ...model,
+      async doStream(options: Parameters<typeof model.doStream>[0]) {
+        prompts.push(JSON.stringify(options.prompt));
+        advertisedTools.push(options.tools?.map(tool => tool.type === 'function' ? tool.name : '<provider-defined>') ?? []);
+        return model.doStream(options);
+      },
+    }),
+    turnPolicy: { maxSteps: 10, maxToolCalls: 8 },
+    governedSkills: {
+      workspaceId: 'workspace-fixture',
+      admit: scope => enabled && scope.actorId === 'actor-a' && scope.threadId === threadId ? {
+        scope,
+        skills: [{
+          name: 'fixture-rehearsal', extensionId: 'fixture.rehearsal', revision: '1',
+          description: 'Build a fictional log.', instructions: instruction,
+          references: { 'workflow.md': reference },
+        }],
+        stillCurrent: () => enabled,
+      } : undefined,
+    },
+  });
+  try {
+    const first = await agent.runTurn({ turnId: 'turn-skill-fixture', threadId, actorId: 'actor-a', input }, { activation });
+    expect(advertisedTools.flat()).toContain('load_skill');
+    const admittedToolNames = new Set(advertisedTools.flat());
+    expect(first.status).toBe('completed');
+    expect(first.text).toBe('Finished the fictional fixture.');
+    expect(prompts[0]).not.toContain(instruction);
+    expect(prompts.some(prompt => prompt.includes(instruction) && prompt.includes(reference))).toBe(true);
+    const memory = await store.getStore('memory');
+    const before = JSON.stringify(await memory!.listMessages({ threadId }));
+    expect(before).toContain(input);
+    expect(before).toContain(first.text);
+    expect(before).not.toContain(instruction);
+    expect(before).not.toContain(reference);
+
+    const nextPrompt = prompts.length;
+    const next = await agent.runTurn({
+      turnId: 'turn-skill-fixture-warm', threadId, actorId: 'actor-a', input: ordinary,
+    }, { activation });
+    expect(next.status).toBe('completed');
+    expect(next.text).toBe('Hello from the warm conversation.');
+    expect(prompts[nextPrompt]).toContain(first.text);
+    expect(prompts[nextPrompt]).not.toContain(instruction);
+    expect(prompts[nextPrompt]).not.toContain(reference);
+
+    enabled = false;
+    const disabledPrompt = prompts.length;
+    const disabled = await agent.runTurn({
+      turnId: 'turn-skill-fixture-disabled', threadId, actorId: 'actor-a', input: ordinary,
+    }, { activation });
+    expect(disabled.status).toBe('completed');
+    const ordinaryToolNames = new Set(advertisedTools.slice(disabledPrompt).flat());
+    expect([...admittedToolNames].filter(name => !ordinaryToolNames.has(name)).sort())
+      .toEqual(['load_skill', 'search_skills', 'skill_read']);
+    expect([...ordinaryToolNames].filter(name => !admittedToolNames.has(name))).toEqual([]);
+    expect(prompts[disabledPrompt]).toContain(first.text);
+    expect(prompts[disabledPrompt]).not.toContain(instruction);
+    expect(prompts[disabledPrompt]).not.toContain(reference);
+  } finally {
+    await close();
+  }
 });
 
 describe('generation-setting propagation through the pinned model boundary', () => {
@@ -1037,4 +1125,122 @@ describe('caller mutation after construction has no effect', () => {
       await close();
     }
   });
+});
+
+it('settles a guarded shared transcript with only admitted read-only skill tools', async () => {
+  const dataDir = tempDir('vict-r03-guarded-skill-only-');
+  const registry = new AgentProfileRegistry({ resolveCapabilityRevision: () => false });
+  registry.installArtifacts(baseArtifacts().map(artifact => artifact.kind === 'memory-policy'
+    ? {...artifact, config:{lastMessages:false,workingMemory:{enabled:false},semanticRecall:false}}
+    : artifact));
+  const base = validProfileInput();
+  registry.registerProfile({
+    ...base,
+    adapter: {...base.adapter,runtimePackages:MASTRA_ADAPTER_COMPATIBILITY.runtimePackages},
+    helperTools: [], capabilities: [],
+    turnPolicy: {...base.turnPolicy,maxSteps:10,maxToolCalls:8},
+  });
+  const activation = registry.activateAgentProfile({id:base.id,revision:base.revision});
+  expect(activation.capabilities).toHaveLength(0);
+  const threadId = 'vict-conv-r03-guarded-skill-only';
+  const input = 'Review the fictional rehearsal.';
+  const reply = 'Fictional rehearsal complete.';
+  const canary = 'FICTIONAL_TRANSIENT_SKILL_CONTENT_DO_NOT_STORE';
+  const ref = 'FICTIONAL_TRANSIENT_REFERENCE_DO_NOT_STORE';
+  const plain = 'What did we just do?';
+  const plainReply = 'We reviewed the rehearsal.';
+  const model = createDeterministicOfflineModel({script:{
+    [input]:{kind:'tool-chain',calls:[
+      {toolName:'search_skills',args:{query:'rehearsal'}},
+      {toolName:'load_skill',args:{skillName:'fixture-rehearsal'}},
+      {toolName:'skill_read',args:{skillName:'fixture-rehearsal',path:'notes.md'}},
+    ],thenText:reply},
+    [plain]:{kind:'text',text:plainReply},
+  }});
+  const seen: {prompt:string,tools:string[]}[] = [];
+  let enabled = true;
+  let history: readonly {role:'user'|'assistant',content:string}[] = [];
+  const connect = async (mode: 'initialize-fresh'|'reopen-existing') => {
+    const dedicated = await createDedicatedMastraStore({
+      dataDir,retention:TEST_RETENTION,experimentalGuardedConversationTree:mode,
+    });
+    try {
+      const agent = MastraProductAgent.create(activation,{
+        store:dedicated.store,threadCoordinator:new MastraThreadCoordinator(),
+        modelFactory:()=>({...model,async doStream(options:Parameters<typeof model.doStream>[0]){
+          seen.push({prompt:JSON.stringify(options.prompt),tools:options.tools?.map(t=>t.type==='function'?t.name:'<provider-defined>')??[]});
+          return model.doStream(options);
+        }}),
+        sharedConversation:{participantId:base.id,readPublicMessages:async()=>history},
+        governedSkills:{workspaceId:'fixture-workspace',admit:scope=>enabled?{
+          scope,skills:[{name:'fixture-rehearsal',extensionId:'fixture.rehearsal',revision:'1',
+            description:'Review a fictional rehearsal',instructions:canary,references:{'notes.md':ref}}],
+          stillCurrent:()=>enabled,
+        }:undefined},
+      });
+      return {dedicated,agent};
+    } catch(e) { await dedicated.close(); throw e; }
+  };
+  const assertStampedRows = async (ctx: Awaited<ReturnType<typeof connect>>, turnId: string) => {
+    const memory = await ctx.dedicated.store.getStore('memory');
+    const rows = (await memory!.listMessages({threadId})).messages;
+    const turn = rows.filter(row=>row.content.metadata?.victSharedConversation?.turnId===turnId);
+    expect(turn.filter(row=>row.role==='user')).toHaveLength(1);
+    expect(turn.filter(row=>row.role==='assistant').length).toBeGreaterThan(0);
+    expect(turn.every(row=>row.resourceId==='vict-actor-actor-a' &&
+      row.content.metadata?.victSharedConversation?.participantId===base.id)).toBe(true);
+    expect(new Set(rows.map(row=>row.id)).size).toBe(rows.length);
+    const serialized = JSON.stringify(rows);
+    expect(serialized).not.toContain(canary);
+    expect(serialized).not.toContain(ref);
+    return rows.map(row=>row.id).sort();
+  };
+  const first = await connect('initialize-fresh');
+  let firstIds: string[];
+  try {
+    const out = await first.agent.runTurn({turnId:'guarded-skill-1',threadId,actorId:'actor-a',input},{activation});
+    expect(out.status,JSON.stringify(out)).toBe('completed');
+    expect(out.text).toBe(reply);
+    expect(out.events?.filter(event=>event.kind==='content.completed')).toHaveLength(1);
+    expect([...new Set(seen.flatMap(step=>step.tools))].sort()).toEqual(['load_skill','search_skills','skill_read']);
+    expect(seen.some(step=>step.prompt.includes(canary)&&step.prompt.includes(ref))).toBe(true);
+    firstIds = await assertStampedRows(first,'guarded-skill-1');
+    const stop = new AbortController();
+    let requestedStop = false;
+    const stopped = await first.agent.runTurn({
+      turnId:'guarded-skill-stopped',threadId,actorId:'actor-a',input,
+    },{
+      activation,abortSignal:stop.signal,
+      onEvent(event) {
+        if(event.kind==='tool.completed') {
+          requestedStop = true;
+          stop.abort();
+        }
+      },
+    });
+    expect(requestedStop).toBe(true);
+    expect(stopped.status).toBe('cancelled');
+    expect(stopped.events?.some(event=>event.kind==='content.completed')).toBe(false);
+    expect(await assertStampedRows(first,'guarded-skill-1')).toEqual(firstIds);
+  } finally {
+    await first.dedicated.close();
+  }
+  enabled = false;
+  history = [{role:'user',content:input},{role:'assistant',content:reply}];
+  const reopened = await connect('reopen-existing');
+  try {
+    expect(await assertStampedRows(reopened,'guarded-skill-1')).toEqual(firstIds);
+    const start = seen.length;
+    const out = await reopened.agent.runTurn({turnId:'guarded-skill-2',threadId,actorId:'actor-a',input:plain},{activation});
+    expect(out.status,JSON.stringify(out)).toBe('completed');
+    expect(out.text).toBe(plainReply);
+    expect(seen[start]?.prompt).toContain(reply);
+    expect(seen[start]?.prompt).not.toContain(canary);
+    expect(seen[start]?.prompt).not.toContain(ref);
+    expect(seen[start]?.tools).toEqual([]);
+    const rows = await assertStampedRows(reopened,'guarded-skill-2');
+    expect(firstIds.every(id=>rows.includes(id))).toBe(true);
+  } finally {
+    await reopened.dedicated.close();
+  }
 });

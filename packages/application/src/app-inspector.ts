@@ -5,7 +5,7 @@ import type {
 } from '@victframework/sdk';
 import { parseApplicationDescription } from './description-reader.js';
 import { structuralKey, structuralToken } from './description.js';
-import type { NativeApplicationAssembly } from './native-application-assembly.js';
+import type { NativeSelectedApplicationAssembly } from './native-application-assembly.js';
 import type { NativeActionReceipt } from './native-binding.js';
 import { sha256 } from './sha256.js';
 
@@ -40,7 +40,7 @@ export interface AppInspectorInstalledCapture {
   readonly generation: string;
   readonly releaseVersion: string;
   readonly structureDigest: string;
-  readonly assembly?: NativeApplicationAssembly;
+  readonly assembly?: NativeSelectedApplicationAssembly;
 }
 type MissingState = 'unavailable' | 'stale' | 'absent' | 'inapplicable';
 type Missing = { readonly state: MissingState };
@@ -58,6 +58,7 @@ export type AppInspectorEntity = DescriptionEntity & {
     | {
         readonly kind: 'schedule';
         readonly intervalSeconds: number;
+        readonly phaseSeconds?: number;
         readonly windowSeconds: number;
       }
     | { readonly kind: 'agent-profile'; readonly profileVersion: string };
@@ -371,7 +372,7 @@ export function projectAppInspector(options: {
 
 function appendAssembly(
   description: ApplicationDescription,
-  assembly: NativeApplicationAssembly | undefined,
+  assembly: NativeSelectedApplicationAssembly | undefined,
   entities: AppInspectorEntity[],
   relations: DescriptionRelation[],
   fragments: ApplicationDescription['fragments'][number][],
@@ -386,32 +387,68 @@ function appendAssembly(
           : 'unavailable',
     );
   const { appId, snapshot } = description;
-  const { graphId, activationVersion } = assembly.activation;
-  const flowKey = structuralKey(appId, 'workflow', 'app', graphId);
   const appKey = structuralKey(appId, 'application', 'app', appId);
   const byKey = new Map(entities.map((entity) => [entity.key, entity]));
-  const flow = byKey.get(flowKey);
   if (
-    assembly.schema !== 'vict.native-application-assembly@1' ||
     assembly.appId !== appId ||
     assembly.applicationVersion !== snapshot.appVersion ||
     !tokenOK(assembly.assemblyVersion) ||
-    flow?.revision !== activationVersion ||
-    !byKey.has(appKey) ||
-    !snapshot.selections.some(
-      (stamp) =>
-        stamp.graphKey === flowKey &&
-        stamp.state === 'selected' &&
-        stamp.activationVersion === activationVersion,
-    )
+    !byKey.has(appKey)
   )
     return miss('unavailable');
 
-  // The Stage 03 issued projection contributes structural relationships only.
-  // Never serialize the assembly object, producer authority, or runtime payload.
+  const selectedFlow = (graphId: string, activationVersion: string): string | undefined => {
+    const key = structuralKey(appId, 'workflow', 'app', graphId);
+    const flow = byKey.get(key);
+    return flow?.revision === activationVersion &&
+      flow.evidence.some((item) => item.level === 'installed') &&
+      snapshot.selections.some((stamp) => stamp.graphKey === key &&
+        stamp.state === 'selected' && stamp.activationVersion === activationVersion) ? key : undefined;
+  };
+  const matchesAgentActivation = (
+    profiles: readonly {id: string; revision: string; profileVersion: string}[],
+    bindings: readonly {id: string; revision: string; profileVersion: string; activationVersion: string}[],
+  ) => bindings.length === profiles.length && profiles.every((profile, index) => {
+    const binding = bindings[index];
+    return binding && binding.id === profile.id && binding.revision === profile.revision &&
+      binding.profileVersion === profile.profileVersion && tokenOK(binding.activationVersion);
+  });
+  const workflowBindings: {flowKey: string; agent: {id: string; revision: string; profileVersion: string}}[] = [];
+  if (assembly.schema === 'vict.native-application-assembly@1') {
+    const flowKey = selectedFlow(assembly.activation.graphId, assembly.activation.activationVersion);
+    if (!flowKey) return miss('unavailable');
+    if (assembly.workflowAgent) workflowBindings.push({ flowKey, agent: assembly.workflowAgent });
+  } else if (assembly.schema === 'vict.native-composed-application-assembly@1') {
+    if (!matchesAgentActivation(assembly.agentProfiles, assembly.agentActivations) ||
+        !/^sha256:[a-f0-9]{64}$/u.test(assembly.contributionSetDigest)) return miss('unavailable');
+    const distinctGraphs = new Set<string>(), distinctActions = new Set<string>();
+    for (const {graphId, actionId, activationVersion, agent} of assembly.workflows) {
+      const flowKey = selectedFlow(graphId, activationVersion);
+      if (!flowKey || distinctGraphs.has(graphId) || distinctActions.has(actionId)) return miss('unavailable');
+      distinctGraphs.add(graphId); distinctActions.add(actionId);
+      const actionKey = structuralKey(appId, 'action', 'app', actionId);
+      if (!relations.some(({kind, from, to}) => kind === 'invokes' && from === actionKey && to === flowKey))
+        return miss('unavailable');
+      if (agent) {
+        const matched = assembly.agentActivations.some(({id, revision, profileVersion, activationVersion}) =>
+          id === agent.id && revision === agent.revision && profileVersion === agent.profileVersion &&
+          activationVersion === agent.activationVersion);
+        if (!matched) return miss('unavailable');
+        workflowBindings.push({ flowKey, agent });
+      }
+    }
+    if (snapshot.selections.filter(({state}) => state === 'selected').length !== distinctGraphs.size ||
+        assembly.schedules.some(({actionId}) => !distinctActions.has(actionId))) return miss('unavailable');
+  } else if (
+    assembly.schema !== 'vict.native-agent-application-assembly@1' ||
+    snapshot.selections.length !== 0 || assembly.schedules.length !== 0 ||
+    !assembly.agentProfiles.length || !matchesAgentActivation(assembly.agentProfiles, assembly.agentActivations)
+  ) return miss('unavailable');
+
+  // Contribute selected structure only; never serialize executable activations,
+  // producer authority, or runtime payloads.
   const addedEntities: AppInspectorEntity[] = [];
   const addedRelations: DescriptionRelation[] = [];
-  if (!flow.evidence.some((item) => item.level === 'installed')) return miss('unavailable');
   const fragmentKey = 'installed-assembly:' + assembly.assemblyVersion;
   if (fragments.some((fragment) => fragment.key === fragmentKey)) return miss('unavailable');
   const provenance = (locator: string) => [{ fragmentKey, locator, level: 'installed' as const }];
@@ -472,17 +509,11 @@ function appendAssembly(
       });
       link('contains', appKey, key, 'Selected assembly declares this agent profile.');
     }
-    const bound = assembly.workflowAgent;
-    if (bound) {
-      const profile = profiles.get(JSON.stringify([bound.id, bound.revision]));
-      if (!profile || profile.profileVersion !== bound.profileVersion)
+    for (const {flowKey, agent} of workflowBindings) {
+      const profile = profiles.get(JSON.stringify([agent.id, agent.revision]));
+      if (!profile || profile.profileVersion !== agent.profileVersion)
         throw new Error('Invalid workflow agent profile');
-      link(
-        'binds',
-        flowKey,
-        profile.key,
-        'Selected workflow binds this exact declared agent profile.',
-      );
+      link('binds', flowKey, profile.key, 'Selected workflow binds this exact declared agent profile.');
     }
     for (const schedule of assembly.schedules) {
       const actionKey = structuralKey(appId, 'action', 'app', schedule.actionId);
@@ -491,6 +522,8 @@ function appendAssembly(
         !byKey.has(actionKey) ||
         !Number.isSafeInteger(schedule.intervalSeconds) ||
         schedule.intervalSeconds < 1 ||
+        (schedule.phaseSeconds !== undefined && (!Number.isSafeInteger(schedule.phaseSeconds) ||
+          schedule.phaseSeconds <= 0 || schedule.phaseSeconds >= schedule.intervalSeconds)) ||
         !Number.isSafeInteger(schedule.windowSeconds) ||
         schedule.windowSeconds < 1
       )
@@ -503,6 +536,7 @@ function appendAssembly(
         {
           kind: 'schedule',
           intervalSeconds: schedule.intervalSeconds,
+          ...(schedule.phaseSeconds !== undefined ? { phaseSeconds: schedule.phaseSeconds } : {}),
           windowSeconds: schedule.windowSeconds,
         },
       );

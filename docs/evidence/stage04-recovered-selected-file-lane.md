@@ -1,0 +1,9 @@
+# Stage 04 recovery: upstream selected text-file model lane
+
+This is a source-only provisional replay on the exact frozen Tori-alpha profile. The existing ordinary Tori build does not yet use this lane. It does not enable images or general file egress.
+
+Native command/control may carry a nonempty ordered set of exact opaque file/revision UUID pairs, with no filenames, paths or bytes. The host must independently admit the same ordered selection without tools. The durable admission stores only those references and replay conflicts on changed selection, order, revision or omission. The Mastra executor checks the admitted references, provider connection, route and model against its immutable turn setup; it does not fall back to a plain request if the selected lane is missing.
+
+The provisional native adapter uses a fresh concrete Z.AI Coding Plan GLM-5.3 Flash router for the one explicit turn, excludes tools, skills, working memory, tracing and retry, and requires cancellation context. It reads exact bytes only at SDK dispatch, checks current authority before and after each local read, and sends untrusted reference data without adding it to native history. The SDK response representation sheds request/response bodies and raw chunks. An attempted reuse of the selected adapter fails. The host still owns current-file, credential, consent and selected release authority; package and ordinary Tori integration remain open.
+
+Fresh verification: TypeScript builds for runtime, control, server and Mastra in the exact alpha workspace; 9 native agent admission tests; three adapter proofs, including the selected file going through a real SDK to a fully intercepted fictional stream, revoke-during-read with no provider request, reuse denial, later plain-turn isolation and absence from public export. Working-memory and preexisting shared conversation regression also passed. No network provider, app settings, remote write or release acceptance is asserted.

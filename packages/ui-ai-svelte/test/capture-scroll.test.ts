@@ -164,25 +164,25 @@ it('keeps measured scrollbar gutters without introducing interactive clone scrol
 it.each([
   [
     'transform',
-    (f) => {
+    (f: ReturnType<typeof fixture>) => {
       f.nested.style.transform = 'translateX(2px)';
     },
   ],
   [
     'auto stacking',
-    (f) => {
+    (f: ReturnType<typeof fixture>) => {
       f.fixed.style.zIndex = 'auto';
     },
   ],
   [
     'rounded positioned clip',
-    (f) => {
+    (f: ReturnType<typeof fixture>) => {
       f.nested.style.borderRadius = '20px';
     },
   ],
   [
     'native scroll',
-    (f) => {
+    (f: ReturnType<typeof fixture>) => {
       const input = document.createElement('textarea');
       input.scrollTop = 2;
       f.root.append(input);
@@ -190,19 +190,19 @@ it.each([
   ],
   [
     'live video',
-    (f) => {
+    (f: ReturnType<typeof fixture>) => {
       f.root.append(document.createElement('video'));
     },
   ],
   [
     'direct scrolled text',
-    (f) => {
+    (f: ReturnType<typeof fixture>) => {
       f.nested.append(document.createTextNode('Direct scrolled text'));
     },
   ],
   [
     'RTL unscrolled gutter',
-    (f) => {
+    (f: ReturnType<typeof fixture>) => {
       f.root.scrollTop = 0;
       f.nested.scrollTop = 0;
       f.root.style.direction = 'rtl';
@@ -210,7 +210,7 @@ it.each([
   ],
   [
     'static flex z context',
-    (f) => {
+    (f: ReturnType<typeof fixture>) => {
       f.root.style.display = 'flex';
       f.nested.style.position = 'static';
       f.nested.style.zIndex = '2';
@@ -218,7 +218,7 @@ it.each([
   ],
   [
     'outside scale',
-    (f) => {
+    (f: ReturnType<typeof fixture>) => {
       const ancestor = document.createElement('div');
       ancestor.style.transform = 'scale(2)';
       f.root.replaceWith(ancestor);
@@ -227,7 +227,7 @@ it.each([
   ],
   [
     'changed absolute containing block',
-    (f) => {
+    (f: ReturnType<typeof fixture>) => {
       const wrapper = document.createElement('div');
       const absolute = document.createElement('div');
       absolute.style.position = 'absolute';

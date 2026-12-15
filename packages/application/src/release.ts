@@ -1,8 +1,9 @@
-import type { ApplicationRelease } from '@victframework/sdk';
+import type { ApplicationRelease, ReleaseGraphActivationReference } from '@victframework/sdk';
 import { satisfiesCompatibilityRange, VICT_AUTHORING_COMPAT_VERSION } from '@victframework/sdk';
 import { sha256 as sha256Pure } from './sha256.js';
 import type { ApplicationPlan } from './compile.js';
 import { stableJson } from './compile.js';
+import { structuralToken } from './description.js';
 
 /**
  * Application Release compilation (Stage 04).
@@ -98,6 +99,11 @@ export interface CompileReleaseContext {
    * exact activation references).
    */
   readonly selectedActivationVersion?: string;
+  /** Exact graph activations observed in the mounted composition, ordered by graph id. */
+  readonly selectedActivationReferences?: readonly ReleaseGraphActivationReference[];
+  /** Composition identity obtained from the actual issued assembly. */
+  readonly selectedCompositionVersion?: string;
+
 }
 
 export interface ReleaseIssue {
@@ -520,6 +526,23 @@ function compileReleaseChecked(
         `Release binds activation '${String(activation.activationVersion)}' but the selected activation is '${String(bindingContext.selectedActivationVersion)}'.`,
         'release.activation.activationVersion',
       );
+    } else if (activation.kind === 'references') {
+      const references = exactGraphReferences(activation.references);
+      check(
+        exactKeys(activation, ['kind', 'references', 'compositionVersion']) &&
+          references !== undefined && compositionVersionOK(activation.compositionVersion),
+        'RELEASE_UNKNOWN_FIELD',
+        'Expected an exact, canonically ordered native composition activation binding.',
+        'release.activation',
+      );
+      check(
+        references !== undefined &&
+          stableJson(references) === stableJson(bindingContext.selectedActivationReferences) &&
+          activation.compositionVersion === bindingContext.selectedCompositionVersion,
+        'RELEASE_ACTIVATION_MISMATCH',
+        'The release composition does not match the actual selected graph references and composition.',
+        'release.activation',
+      );
     } else if (activation.kind === 'policy') {
       check(
         activation.selection === 'latest',
@@ -610,6 +633,8 @@ interface NormalizedBindingContext {
     | undefined;
   readonly dataAdapter: { readonly id: string; readonly revision: string };
   readonly selectedActivationVersion: string | undefined;
+  readonly selectedActivationReferences: readonly ReleaseGraphActivationReference[] | undefined;
+  readonly selectedCompositionVersion: string | undefined;
 }
 
 type BindingContextValidation =
@@ -618,6 +643,33 @@ type BindingContextValidation =
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
+
+const exactKeys = (object: object, expected: readonly string[]): boolean => {
+  const keys = Reflect.ownKeys(object);
+  return keys.length === expected.length && expected.every((key) => {
+    const descriptor = Object.getOwnPropertyDescriptor(object, key);
+    return descriptor !== undefined && 'value' in descriptor;
+  });
+};
+const compositionVersionOK = (value: unknown): value is string =>
+  typeof value === 'string' && /^ncasm1_[a-f0-9]{64}$/u.test(value);
+function safeBindingId(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  try { structuralToken(value); return true; } catch { return false; }
+}
+
+function exactGraphReferences(value: unknown): readonly ReleaseGraphActivationReference[] | undefined {
+  if (!Array.isArray(value)) return;
+  const out: ReleaseGraphActivationReference[] = [];
+  for (const row of value) {
+    if (!isPlainObject(row) || !exactKeys(row, ['graphId', 'activationVersion']) ||
+        !safeBindingId(row.graphId) || !safeBindingId(row.activationVersion) ||
+        (out.length > 0 && out.at(-1)!.graphId >= row.graphId)) return;
+    out.push(Object.freeze({ graphId: row.graphId, activationVersion: row.activationVersion }));
+  }
+  return Object.freeze(out);
+}
+
 
 /**
  * Stable fail-closed diagnostic for an omitted, partial, or invalid binding
@@ -718,6 +770,18 @@ function validateBindingContext(
     }
   }
 
+  let selectedActivationReferences: readonly ReleaseGraphActivationReference[] | undefined;
+  let selectedCompositionVersion: string | undefined;
+  const requiresComposition = isPlainObject(activation) && activation.kind === 'references';
+  if (requiresComposition || context.selectedActivationReferences !== undefined ||
+      context.selectedCompositionVersion !== undefined) {
+    selectedActivationReferences = exactGraphReferences(context.selectedActivationReferences);
+    if (!selectedActivationReferences) issues.push(contextRequired('context.selectedActivationReferences'));
+    if (!compositionVersionOK(context.selectedCompositionVersion))
+      issues.push(contextRequired('context.selectedCompositionVersion'));
+    else selectedCompositionVersion = context.selectedCompositionVersion;
+  }
+
   if (issues.length > 0) {
     issues.sort((a, b) => ((a.path ?? '') < (b.path ?? '') ? -1 : 1));
     return { ok: false, issues };
@@ -729,6 +793,8 @@ function validateBindingContext(
       componentRegistry,
       dataAdapter: dataAdapter as { readonly id: string; readonly revision: string },
       selectedActivationVersion,
+      selectedActivationReferences,
+      selectedCompositionVersion,
     },
   };
 }

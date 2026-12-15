@@ -1,6 +1,6 @@
 import {describe,it,expect} from 'vitest';
 import {mount,unmount,flushSync} from 'svelte';
-import {compileUiDocument,defaultSemanticElementCatalog,type UiDocument,type UiExtensionDescriptor} from '@victframework/ui';
+import {compileUiDocument,defaultSemanticElementCatalog,type UiDocument,type UiExtensionDescriptor,type UiValue} from '@victframework/ui';
 import DocumentHost from '../src/document/DocumentHost.svelte';
 import type {UiSvelteComponentImplementation} from '../src/document/extensions.js';
 import Host from './ScopedHostFixture.svelte';
@@ -31,7 +31,7 @@ describe('versioned generic scoped slots',()=>{
  it('keeps node scopes isolated, retains local state, routes declared meaningful output and expires removed callbacks',async()=>{
   const source=doc(),compiled=compileUiDocument(source,defaultSemanticElementCatalog(),descriptors);expect(compiled.ok,JSON.stringify(compiled)).toBe(true);if(!compiled.ok)return;
   const target=document.createElement('div');document.body.append(target);const diagnostics:unknown[]=[],rootWrites:unknown[]=[];
-  const app=mount(DocumentHost,{target,props:{plan:compiled.plan,localState:source.localState,extensionDescriptors:descriptors,extensionImplementations:implementations,dispatch:async()=>undefined,navigate:()=>{},onStateChange:(...args)=>rootWrites.push(args),onRenderDiagnostic:(issue)=>diagnostics.push(issue)}});
+  const app=mount(DocumentHost,{target,props:{plan:compiled.plan,localState:source.localState,extensionDescriptors:descriptors,extensionImplementations:implementations,dispatch:async()=>undefined,navigate:()=>{},onStateChange:(...args: [string,UiValue])=>rootWrites.push(args),onRenderDiagnostic:(issue: {code:string})=>diagnostics.push(issue)}});
   await settle();
   expect(target.querySelector('[data-frame=a]')?.textContent).toContain('Prompt form');expect(target.querySelector('[data-frame=a]')?.textContent).not.toContain('Settings form');expect(target.querySelector('[data-frame=b]')?.textContent).toContain('Settings form');
   const checks=(id:string)=>[...target.querySelectorAll<HTMLInputElement>(`[data-frame=${id}] input[type=checkbox]`)];
@@ -46,15 +46,21 @@ describe('versioned generic scoped slots',()=>{
  });
  it('rejects malformed new scope metadata and nested conditions with diagnostics rather than throwing',()=>{
    for(const bad of [{schema:'vict.ui-slot-scope@1',props:[],unknown:true},{schema:'vict.ui-slot-scope@1',props:[],conditions:{broken:{type:'compare',op:'eq'}}},{schema:'vict.ui-slot-scope@1',props:[null]}]){
-     const source=doc();(source.nodes.root as Extract<UiDocument['nodes'][string],{kind:'component'}>).slots!.body!.scope=bad as never;
+     const original=doc(), root=original.nodes.root;
+     if(root?.kind!=='component'||!root.slots?.body) throw Error('Expected scoped root fixture');
+     const source:UiDocument={...original,nodes:{...original.nodes,root:{...root,slots:{...root.slots,body:{...root.slots.body,scope:bad as never}}}}};
      expect(()=>compileUiDocument(source,defaultSemanticElementCatalog(),descriptors)).not.toThrow();
      expect(compileUiDocument(source,defaultSemanticElementCatalog(),descriptors).ok).toBe(false);
    }
  });
  it('rejects undeclared lexical state/output and scoped slots without capability while retaining old ABI',()=>{
-   const source=doc();(source.nodes.press as Extract<UiDocument['nodes'][string],{kind:'component'}>).outputs={press:{emit:{output:'unknown'}}};
+   const original=doc(), press=original.nodes.press;
+   if(press?.kind!=='component') throw Error('Expected press fixture');
+   const source:UiDocument={...original,nodes:{...original.nodes,press:{...press,outputs:{press:{emit:{output:'unknown'}}}}}};
    const result=compileUiDocument(source,defaultSemanticElementCatalog(),descriptors);expect(JSON.stringify(result)).toContain('UI_COMPONENT_OUTPUT_UNKNOWN');
    const unsupported=compileUiDocument(doc(),defaultSemanticElementCatalog(),descriptors.map(d=>d.id==='test.scoper'?{...d,scopedSlots:[]}:d));expect(JSON.stringify(unsupported)).toContain('This slot does not declare scoped rendering capability');
-   const invalid=doc();(invalid.nodes.controlled as Extract<UiDocument['nodes'][string],{kind:'component'}>).outputs={checkedChange:{setState:{key:'missing'}}};expect(JSON.stringify(compileUiDocument(invalid,defaultSemanticElementCatalog(),descriptors))).toContain('Output binding targets undeclared state');
+   const controlled=original.nodes.controlled;
+   if(controlled?.kind!=='component') throw Error('Expected controlled fixture');
+   const invalid:UiDocument={...original,nodes:{...original.nodes,controlled:{...controlled,outputs:{checkedChange:{setState:{key:'missing'}}}}}};expect(JSON.stringify(compileUiDocument(invalid,defaultSemanticElementCatalog(),descriptors))).toContain('Output binding targets undeclared state');
  });
 });

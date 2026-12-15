@@ -23,7 +23,10 @@ import {
   createInMemoryApplicationData,
   createNativeApplicationHost,
   createNativeScheduleRunner,
+  currentNativeScheduleTick,
   prepareNativeApplicationAssembly,
+  prepareNativeComposedApplicationAssembly,
+  projectAppInspector,
   validateNativeScheduleDeclaration,
   type ApplicationRenderer,
   type NativeApplicationMount,
@@ -79,8 +82,9 @@ const renderer: ApplicationRenderer = {
   },
 };
 
-async function fixture() {
-  let invocations = 0;
+async function fixture(collection = false) {
+  const definitions = [{actionId, graphId}, ...(collection ? [{actionId: 'cf03.check', graphId: 'cf03.check-graph'}] : [])];
+  const observed: string[] = [];
   const dataAdapter = createInMemoryApplicationData([], { contracts: [input] });
   const compiled = compileApplication({
     application: {
@@ -90,9 +94,8 @@ async function fixture() {
       routes: [{ id: 'home', path: '/', screenId: 'desk' }],
       screens: [{ id: 'desk', title: 'Desk', layout: [] }],
       resources: [],
-      actions: [
-        {
-          kind: 'capability',
+      actions: definitions.map(({actionId}) => ({
+          kind: 'capability' as const,
           id: actionId,
           revision: '1',
           capabilityId: 'cf03.save-follow-up',
@@ -101,8 +104,7 @@ async function fixture() {
           inputContractRevision: '1',
           outputContractId: neutralJsonContract.id,
           outputContractRevision: neutralJsonContract.revision,
-        },
-      ],
+      })),
     },
     resources: [],
     contracts: [input, neutralJsonContract].map(({ id, revision }) => ({ id, revision })),
@@ -113,29 +115,33 @@ async function fixture() {
   async function mount(deploymentRef: string) {
     // Candidate preparation uses a separate graph catalog/runtime; only the
     // record data/occurrence adapter is reused across staged releases.
-    const stores = createInMemoryStores();
-    const runtime = createRuntime({ stores, authority: { grants: [dispatchPermission] } });
-    runtime.registerCapability({
-      id: 'cf03.save-follow-up',
-      revision: '1',
-      effect: 'write',
-      permissions: [dispatchPermission],
-      input,
-      output: neutralJsonContract,
-      async invoke(value) {
-        invocations++;
-        return value;
-      },
-    });
-    const graph = {
-      id: graphId,
-      entry: 'follow-up',
-      nodes: [{ id: 'follow-up', capability: 'cf03.save-follow-up' }],
-      edges: [],
-    };
-    const activated = await runtime.activate(graph);
-    if (!activated.ok) throw Error('Cannot activate fixture');
-    const { activationVersion } = activated;
+    const workflows = await Promise.all(definitions.map(async ({actionId, graphId}) => {
+      const stores = createInMemoryStores();
+      const runtime = createRuntime({ stores, authority: { grants: [dispatchPermission] } });
+      runtime.registerCapability({
+        id: 'cf03.save-follow-up',
+        revision: '1',
+        effect: 'write',
+        permissions: [dispatchPermission],
+        input,
+        output: neutralJsonContract,
+        async invoke(value) {
+          observed.push(actionId);
+          return value;
+        },
+      });
+      const graph = {
+        id: graphId,
+        entry: 'follow-up',
+        nodes: [{ id: 'follow-up', capability: 'cf03.save-follow-up' }],
+        edges: [],
+      };
+      const activated = await runtime.activate(graph);
+      if (!activated.ok) throw Error('Cannot activate fixture');
+      const { activationVersion } = activated;
+      return { actionId, graphId, activationVersion, runtime, catalog: stores.catalog };
+    }));
+    const { activationVersion } = workflows[0]!;
     const releaseManifest: ApplicationRelease = {
       schema: APPLICATION_RELEASE_SCHEMA,
       applicationId: appId,
@@ -153,11 +159,16 @@ async function fixture() {
       renderer,
       dataAdapter,
       contracts: [input, neutralJsonContract],
-      workflows: [{ actionId, graphId, activationVersion, runtime, catalog: stores.catalog }],
+      workflows,
       runtime: {
-        readSelection: (id) => readDescriptionDefault(stores.catalog, id),
+        readSelection: (id) => {
+          const flow = workflows.find(({graphId}) => graphId === id);
+          return flow ? readDescriptionDefault(flow.catalog, id) : {state:'unknown'} as const;
+        },
         async readActivationIdentity(version) {
-          const structure = await readDescriptionActivation(stores.catalog, version);
+          const flow = workflows.find(({activationVersion}) => activationVersion === version);
+          if (!flow) return;
+          const structure = await readDescriptionActivation(flow.catalog, version);
           return structure && { graphId: structure.graphId, activationVersion: version, structure };
         },
       },
@@ -166,13 +177,13 @@ async function fixture() {
   const host = createNativeApplicationHost<string>({
     appId,
     alias: 'stage03-schedule',
-    graphIds: [graphId],
+    graphIds: definitions.map(({graphId}) => graphId),
     authorize: (context) =>
       context === 'assistant-worker'
         ? { actor: context, permissions: [dispatchPermission] }
         : undefined,
   });
-  return { host, mount, invocations: () => invocations };
+  return { host, mount, observed, invocations: () => observed.length };
 }
 
 const pins = {
@@ -400,6 +411,136 @@ describe('CF03 native application assembly and occurrence admission', () => {
     }
   });
 
+  it('uses the declared phase for 08:30 in Asia/Kuching and does not replay after reopening', async () => {
+    const path = mkdtempSync(join(tmpdir(), 'vict-cf03-phased-occurrence-'));
+    const filename = join(path, 'claims.sqlite');
+    let store = durable(filename);
+    try {
+      const { host, mount, invocations } = await fixture();
+      const phased = validateNativeScheduleDeclaration({
+        ...scheduleA, intervalSeconds: 86400, phaseSeconds: 1800,
+      });
+      const selected = await host.publish(prepareNativeApplicationAssembly({
+        ...pins, mount: await mount('mount-phased'), schedules: [phased], agentProfiles: [agent],
+      }), null);
+      const due = '2026-12-06T00:30:00.000Z';
+      expect(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kuching', hour: '2-digit', minute: '2-digit' }).format(new Date(due))).toBe('08:30');
+      let now = new Date('2026-12-06T00:00:05.000Z');
+      const opts = { host, authorizeTick: authorized, now: () => now };
+      let runner = createNativeScheduleRunner({ ...opts, claimStore: store.claimStore });
+      expect(await runner.tick(tickFor(selected.generation, '2026-12-06T00:00:00.000Z'), 'scheduler'))
+        .toEqual({ ok: false, code: 'NATIVE_SCHEDULE_WINDOW' });
+      expect(invocations()).toBe(0);
+      now = new Date('2026-12-06T00:30:02.000Z');
+      const tick = currentNativeScheduleTick(selected.generation, phased, now)!;
+      expect(tick).toEqual(tickFor(selected.generation, due));
+      expect(currentNativeScheduleTick(selected.generation, phased, new Date('2026-12-06T00:31:00.000Z'))).toBeUndefined();
+      const first = await runner.tick(tick, 'scheduler');
+      expect(first).toMatchObject({ ok: true, result: { ok: true, receipt: { runStatus: 'completed' } } });
+      store.close();
+      store = durable(filename);
+      runner = createNativeScheduleRunner({ ...opts, claimStore: store.claimStore });
+      expect(await runner.tick(tick, 'scheduler')).toMatchObject({
+        ok: false, code: 'NATIVE_SCHEDULE_REPLAY', occurrenceKey: first.occurrenceKey,
+      });
+      expect(invocations()).toBe(1);
+    } finally {
+      store.close();
+      rmSync(path, { recursive: true, force: true });
+    }
+  });
+
+  it('installs exact two workflow and schedule bindings with two real registry profiles and independent receipts', async () => {
+    const {host, mount, observed} = await fixture(true);
+    const firstMount = await mount('composition-first');
+    const registry = new AgentProfileRegistry();
+    registry.installArtifacts([
+      {kind:'instructions', id:'collection.instructions', revision:'1', text:'Private fixture instructions'},
+      {kind:'memory-policy', id:'collection.memory', revision:'1', config:{
+        lastMessages:4, workingMemory:{enabled:false}, semanticRecall:false,
+      }},
+    ]);
+    const declaredAgentProfiles = [{id:'collection.first',revision:'1'},{id:'collection.second',revision:'1'}];
+    for (const profile of declaredAgentProfiles) registry.registerProfile({
+      schema:AGENT_PROFILE_SCHEMA, ...profile,
+      instructions:{id:'collection.instructions',revision:'1'},
+      modelProfile:{id:'collection.model',revision:'1',provider:'offline-fixture',routerModel:'offline-fixture/model'},
+      generation:{}, turnPolicy:{maxSteps:4,maxToolCalls:1,onLimit:'fail-closed'},
+      memoryPolicy:{id:'collection.memory',revision:'1'},
+      adapter:{id:'@victframework/mastra',revision:'1',runtimePackages:{}},
+    });
+    const agentActivations = declaredAgentProfiles.map((profile) => registry.activateAgentProfile(profile));
+    const secondarySchedule = {...scheduleA,id:'cf03.second-clock',actionId:'cf03.check'};
+    const contributionSetDigest = 'sha256:' + 'a'.repeat(64);
+    const options = {...pins, mount:firstMount, declaredAgentProfiles, agentActivations,
+      schedules:[scheduleA,secondarySchedule], contributionSetDigest,
+      workflowAgents:[
+        {actionId,agent:declaredAgentProfiles[0]!},
+        {actionId:'cf03.check',agent:declaredAgentProfiles[1]!},
+      ],
+    };
+    expect(() => prepareNativeComposedApplicationAssembly({...options,schedules:[scheduleA,scheduleA]}))
+      .toThrow('NATIVE_ASSEMBLY_INVALID');
+    expect(() => prepareNativeComposedApplicationAssembly({...options,schedules:[{...scheduleA,actionId:'missing'}]}))
+      .toThrow('NATIVE_ASSEMBLY_INVALID');
+    const prepared = prepareNativeComposedApplicationAssembly(options);
+    await expect(host.publish({...prepared},null)).rejects.toThrow('SOURCE_CONFLICT');
+    const published = await host.publish(prepared,null);
+    const selected = host.current()!;
+    const assembly = selected.assembly!;
+    expect(assembly).toMatchObject({
+      schema:'vict.native-composed-application-assembly@1',contributionSetDigest,
+      workflows:[
+        {actionId:'cf03.check',graphId:'cf03.check-graph',agent:{id:'collection.second'}},
+        {actionId,graphId,agent:{id:'collection.first'}},
+      ],
+      agentProfiles:declaredAgentProfiles, schedules:[scheduleA,secondarySchedule],
+    });
+    const captured = await host.inspect();
+    expect(captured.ok).toBe(true);
+    if (!captured.ok) throw Error('missing actual selected inspection');
+    const projection = projectAppInspector({
+      descriptionJson:JSON.stringify(captured.artifact),
+      installed:{freshness:'current',observedGeneration:selected.generation,generation:selected.generation,
+        releaseVersion:selected.releaseVersion,appVersion:selected.plan.applicationVersion,
+        structureDigest:captured.artifact.structureDigest,assembly},
+    });
+    expect(projection.layers.assembly.state).toBe('matched');
+    expect(projection.relations.filter((r) => r.kind === 'triggers')).toHaveLength(2);
+    expect(projection.relations.filter((r) => r.kind === 'binds' && r.from.includes('"workflow"') && r.to.includes('"agent"')))
+      .toHaveLength(2);
+    const path = mkdtempSync(join(tmpdir(),'vict-composed-claims-'));
+    const file = join(path,'claims.sqlite');
+    let store = durable(file);
+    try {
+      const date = new Date('2026-12-06T12:00:03.000Z');
+      const config = {host,now:() => date,authorizeTick:authorized};
+      let runner = createNativeScheduleRunner({...config,claimStore:store.claimStore});
+      const first = currentNativeScheduleTick(published.generation,scheduleA,date)!;
+      const second = currentNativeScheduleTick(published.generation,secondarySchedule,date)!;
+      for (const [tick, action, graph] of [[first,actionId,graphId],[second,'cf03.check','cf03.check-graph']] as const) {
+        const registration = firstMount.workflows.find(({graphId}) => graphId === graph)!;
+        expect(await runner.tick(tick,'scheduler')).toMatchObject({
+          ok:true,result:{receipt:{releaseVersion:published.releaseVersion,actionId:action,
+            activationVersion:registration.activationVersion,runStatus:'completed'}},
+        });
+      }
+      expect(observed).toEqual([actionId,'cf03.check']);
+      store.close(); store = durable(file);
+      runner = createNativeScheduleRunner({...config,claimStore:store.claimStore});
+      expect(await runner.tick(second,'scheduler')).toMatchObject({ok:false,code:'NATIVE_SCHEDULE_REPLAY'});
+      const changed = prepareNativeComposedApplicationAssembly({
+        ...options, contributionSetDigest:'sha256:'+'b'.repeat(64),
+      });
+      const changedSelection = await host.publish(changed,published.generation);
+      expect(changedSelection.releaseVersion).not.toBe(published.releaseVersion);
+      expect(await runner.tick(first,'scheduler')).toMatchObject({ok:false,code:'NATIVE_SCHEDULE_STALE'});
+      expect(observed).toHaveLength(2);
+    } finally {
+      store.close(); rmSync(path,{recursive:true,force:true});
+    }
+  });
+
   it('fails closed after a durable claim if the producer loses authority', async () => {
     const { host, mount, invocations } = await fixture();
     const prepared = prepareNativeApplicationAssembly({
@@ -436,6 +577,10 @@ describe('CF03 native application assembly and occurrence admission', () => {
       { ...scheduleA, kind: 'cron' },
       { ...scheduleA, intervalSeconds: 59 },
       { ...scheduleA, intervalSeconds: 61 },
+      { ...scheduleA, phaseSeconds: 0 },
+      { ...scheduleA, phaseSeconds: 60 },
+      { ...scheduleA, phaseSeconds: 1.5 },
+      { ...scheduleA, phaseSeconds: undefined },
       { ...scheduleA, windowSeconds: 61 },
       { ...scheduleA, producer: { ...producer, untrusted: true } },
       { ...scheduleA, extra: true },

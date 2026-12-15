@@ -12,6 +12,7 @@ import type {
 } from './storage-types.js';
 import { HostedPostgresMastraStore } from './postgres-storage.js';
 import { MAX_RETENTION_AGE_MS } from './storage.js';
+import { assertUnbranchedMaintenance } from './branch-store-protection.js';
 
 /**
  * Mastra memory lifecycle ports (MSTR-011): governed thread deletion,
@@ -102,6 +103,7 @@ interface ThreadFenceState {
   owner: string | undefined;
   /** In-flight turns holding the thread. */
   active: number;
+  branchLocked?: boolean;
   /** Set by governed deletion; fenced threads refuse new turns. */
   fenced: boolean;
   /** Waiters resolved when the active count reaches zero. */
@@ -139,6 +141,7 @@ export class MastraThreadCoordinator implements MastraThreadCoordination {
    */
   beginTurn(threadId: string, resourceId: string): MastraThreadTurnHandle {
     const state = this.#stateFor(threadId);
+    if (state.branchLocked) throw new Error('VICT_MASTRA_BRANCH_BUSY');
     if (state.fenced) {
       throw new MastraThreadFenceError('VICT_AGENT_THREAD_FENCED');
     }
@@ -180,6 +183,25 @@ export class MastraThreadCoordinator implements MastraThreadCoordination {
     }
   }
 
+  /** Branch publication takes an exclusive no-dispatch lease. It is never
+   * allowed to snapshot a thread while its existing turn is settling. */
+  async runWhileQuiescent<T>(threadIds: readonly string[], resourceId: string, operation: () => Promise<T>): Promise<T> {
+    const states = [...new Set(threadIds)].map(threadId => this.#stateFor(threadId));
+    if (states.some(state => state.fenced || state.active > 0 || state.branchLocked ||
+        (state.owner !== undefined && state.owner !== resourceId))) {
+      throw new Error('VICT_MASTRA_BRANCH_BUSY');
+    }
+    for (const state of states) { state.owner = resourceId; state.active += 1; state.branchLocked = true; }
+    try { return await operation(); }
+    finally {
+      for (const state of states) {
+        state.active -= 1;
+        state.branchLocked = false;
+        if (state.active === 0) for (const waiter of state.waiters.splice(0)) waiter();
+      }
+    }
+  }
+
   /** Test/observability probe: is the thread currently fenced? */
   isFenced(threadId: string): boolean {
     return this.#threads.get(threadId)?.fenced === true;
@@ -214,6 +236,7 @@ export class MastraMemoryDeletionPort implements AgentMemoryDeletionPort {
   }
 
   async deleteConversationThread(conversationId: string): Promise<{ readonly deleted: boolean }> {
+    assertUnbranchedMaintenance(this.#options.store);
     const threadId = mastraThreadIdForConversation(conversationId);
     // Fence FIRST (always wired — the coordinator is required) and wait for
     // any in-flight turn on this thread to fully settle: after the deletion
@@ -366,16 +389,29 @@ export async function fenceCompletedDeletions(options: {
  * time). Credentials, registry data, traces, and operational history are
  * structurally absent — this port can only read the memory domain.
  */
+type MastraConversationExport = Omit<AgentConversationExport, 'messages'> & {
+  readonly messages: readonly (AgentConversationExport['messages'][number] & {
+    readonly completion?: 'provider-output-limit' | 'provider-stream-dropped';
+    readonly sharedConversation?: Readonly<{
+      turnId: string; participantId: string; activationVersion: string; agentProfileVersion: string;
+    }>;
+  })[];
+};
+
 export class MastraConversationExportPort implements AgentConversationMemoryExportPort {
   readonly #options: MastraMemoryLifecycleOptions;
+  readonly #includeCompletionState: boolean;
+  readonly #includeSharedConversationIdentity: boolean;
 
-  constructor(options: MastraMemoryLifecycleOptions) {
+  constructor(options: MastraMemoryLifecycleOptions & { readonly includeCompletionState?: boolean; readonly includeSharedConversationIdentity?: boolean }) {
     this.#options = options;
+    this.#includeCompletionState = options.includeCompletionState === true;
+    this.#includeSharedConversationIdentity = options.includeSharedConversationIdentity === true;
   }
 
   async exportConversationThread(
     conversationId: string,
-  ): Promise<AgentConversationExport | undefined> {
+  ): Promise<MastraConversationExport | undefined> {
     if (this.#options.store instanceof HostedPostgresMastraStore) {
       const handle = await this.#options.store.coordinator.beginTurn(
         mastraThreadIdForConversation(conversationId),
@@ -390,7 +426,7 @@ export class MastraConversationExportPort implements AgentConversationMemoryExpo
     return this.#exportThread(conversationId);
   }
 
-  async #exportThread(conversationId: string): Promise<AgentConversationExport | undefined> {
+  async #exportThread(conversationId: string): Promise<MastraConversationExport | undefined> {
     const domain = await this.#options.store.getStore('memory');
     if (domain === undefined) {
       throw new Error('VICT_MASTRA_MEMORY_DOMAIN_UNAVAILABLE');
@@ -415,6 +451,14 @@ export class MastraConversationExportPort implements AgentConversationMemoryExpo
         : 'assistant') as 'user' | 'assistant' | 'system',
       createdAt: Date.parse(String(message.createdAt)),
       text: extractText(message.content),
+      ...(this.#includeSharedConversationIdentity && (message.role === 'assistant' || message.role === 'user')
+        ? readSharedConversationIdentity(message.content.metadata?.victSharedConversation)
+        : {}),
+      ...(this.#includeCompletionState && message.role === 'assistant' &&
+        (message.content.metadata?.victAssistantCompletion === 'provider-output-limit' ||
+         message.content.metadata?.victAssistantCompletion === 'provider-stream-dropped')
+        ? { completion: message.content.metadata.victAssistantCompletion } as const
+        : {}),
     }));
     return {
       conversationId,
@@ -425,7 +469,17 @@ export class MastraConversationExportPort implements AgentConversationMemoryExpo
   }
 }
 
-function extractText(content: unknown): string {
+export function readSharedConversationIdentity(value: unknown) {
+  if (typeof value !== 'object' || value === null) return {};
+  const { turnId, participantId, activationVersion, agentProfileVersion } = value as Record<string, unknown>;
+  if (typeof turnId !== 'string' || turnId === '' || typeof participantId !== 'string' ||
+      !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(participantId) ||
+      typeof activationVersion !== 'string' || activationVersion === '' ||
+      typeof agentProfileVersion !== 'string' || agentProfileVersion === '') return {};
+  return { sharedConversation: { turnId, participantId, activationVersion, agentProfileVersion } };
+}
+
+export function extractText(content: unknown): string {
   if (typeof content === 'string') {
     return content;
   }
@@ -498,6 +552,7 @@ export async function executeMemoryPrune(options: {
   /** Injected "as of" instant (epoch ms). */
   readonly now?: () => number;
 }): Promise<MastraMemoryPruneResult> {
+  assertUnbranchedMaintenance(options.store);
   // Pruning inputs are validated like retention bounds: positive finite
   // integers within the documented limit.
   for (const [key, value] of Object.entries(options.retention)) {

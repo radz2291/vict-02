@@ -1,3 +1,4 @@
+import type { AgentTurnFileRef } from './agent-turn-file-refs.js';
 import { createHash } from 'node:crypto';
 import {
   validateAgentStreamEvent,
@@ -1388,6 +1389,29 @@ export const AGENT_TURN_SCHEMA = 'vict.agent-turn@1';
 export type AgentTurnStatus =
   'intent' | 'running' | 'awaiting-approval' | 'completed' | 'failed' | 'cancelled' | 'blocked';
 
+/** Public, credential-free provenance of one trusted turn admission. */
+export interface AgentTurnAdmissionBinding {
+  readonly schema: 'vict.agent-turn-admission@1';
+  readonly applicationId: string;
+  readonly applicationReleaseVersion: string;
+  readonly releaseSelectionRevision: number;
+  readonly selectionId: string;
+  readonly settingsRevision: string;
+  readonly policyRevision: string;
+  readonly agentProfileVersion: string;
+  readonly activationVersion: string;
+  readonly providerConnectionId: string;
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly behaviorMode: string;
+  /** Explicit opaque references approved for exactly this turn. No contents. */
+  readonly fileRefs?: readonly AgentTurnFileRef[];
+  readonly allowedTools: readonly {
+    readonly capabilityId: string;
+    readonly capabilityRevision: string;
+  }[];
+}
+
 /** One durable agent-turn record (VICT-authoritative). */
 export interface AgentTurnRecord {
   readonly turnId: string;
@@ -1398,6 +1422,10 @@ export interface AgentTurnRecord {
   readonly activationVersion: string | undefined;
   /** Application Release identity pinned for the turn, when applicable. */
   readonly applicationReleaseVersion: string | undefined;
+  /** Absent for legacy single-executor turns; immutable once admitted. */
+  readonly admission?: AgentTurnAdmissionBinding;
+  /** Internal replay guard. Never expose in a public record or stream. */
+  readonly admissionRequestDigest?: string;
   /** Safe bounded input summary — NEVER the full prompt. */
   readonly inputSummary: string;
   readonly status: AgentTurnStatus;

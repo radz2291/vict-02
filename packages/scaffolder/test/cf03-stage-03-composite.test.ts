@@ -231,3 +231,49 @@ it('does not add a default CLI references field on a legacy-shaped module', () =
   const candidate = compose(fixture({ id: 'desk' }, { id: 'follow-up' }));
   expect(compositeDeclarationReferences(candidate)).toBeUndefined();
 });
+
+it('compiles two distinct agent profiles from separate YAML modules without a graph or schedule', () => {
+  const profile = { ...followUp.agents[0]!, capabilities: [] };
+  const analyst = { ...profile, id: 'desk.analyst', revision: '2' };
+  const home = { ...desk, agents: [profile] };
+  const candidate = checked(fixture(home, { id: 'follow-up', agents: [analyst] }), native);
+  expect(compositeDeclarationReferences(candidate.candidate)?.agents).toEqual([
+    { id: profile.id, revision: profile.revision },
+    { id: analyst.id, revision: analyst.revision },
+  ]);
+  expect(candidate.candidate.assembly.workflows).toEqual([]);
+  expect(candidate.candidate.assembly.triggers).toEqual([]);
+  expect(candidate.sourceEvidence.entries).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        key: 'agent:desk.agent@1',
+        span: expect.objectContaining({ file: 'declarations/desk.yaml' }),
+      }),
+      expect.objectContaining({
+        key: 'agent:desk.analyst@2',
+        span: expect.objectContaining({ file: 'declarations/follow-up.yaml' }),
+      }),
+    ]),
+  );
+  expect(() =>
+    compose(fixture(home, { id: 'follow-up', agents: [{ ...profile, revision: '2' }] })),
+  ).toThrow(/Duplicate agent declaration/);
+  const alternateAction = {...reminder,id:'desk.check'};
+  const alternateGraph = {...structuredClone(followUp.workflows[0]!.graph),id:'desk.check-workflow'};
+  const composed = checked(fixture(desk,{
+    ...followUp,
+    agents:[profile,structuredClone(analyst)],
+    actions:[reminder,alternateAction],
+    workflows:[followUp.workflows[0],{id:alternateGraph.id,revision:'1',
+      graph:alternateGraph,actionId:alternateAction.id,agent:{id:analyst.id,revision:analyst.revision}}],
+    triggers:[schedule,{...structuredClone(schedule),id:'desk.second-shift',actionId:alternateAction.id,
+      intervalSeconds:86400,phaseSeconds:1800}],
+  }),native);
+  expect(composed.candidate.assembly.agents).toHaveLength(2);
+  expect(composed.candidate.assembly.workflows).toHaveLength(2);
+  expect(composed.candidate.assembly.triggers[1]).toMatchObject({id:'desk.second-shift',phaseSeconds:1800});
+  expect(composed.sourceEvidence.entries.map(({key}) => key)).toContain('trigger:desk.second-shift@1');
+  expect(() => compose(fixture(desk,{
+    ...followUp,workflows:[followUp.workflows[0],{...structuredClone(followUp.workflows[0]),id:alternateGraph.id,graph:alternateGraph}],
+  }))).toThrow(/one native workflow/);
+});

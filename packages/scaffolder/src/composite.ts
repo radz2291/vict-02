@@ -4,6 +4,7 @@ import path from 'node:path';
 import { LineCounter, parseDocument, stringify, visit, isNode } from 'yaml';
 import {
   compileApplication,
+  NATIVE_AGENT_PROFILE_LIMIT,
   validateNativeScheduleDeclaration,
   type NativeScheduleDeclaration,
 } from '@victframework/application';
@@ -411,26 +412,18 @@ export function compose(root: string, override?: Map<string, string>) {
       }
     }
   }
-  if (workflows.length > 1)
+  if (agents.length > NATIVE_AGENT_PROFILE_LIMIT)
     error(
-      identities.get('workflow:' + workflows[1]!.id)!,
-      'Only one native workflow per release is supported.',
-    );
-  if (agents.length > 1)
-    error(
-      identities.get('agent:' + agents[1]!.id)!,
-      'Only one agent profile per release is supported.',
-    );
-  if (triggers.length > 1)
-    error(
-      identities.get('trigger:' + triggers[1]!.id)!,
-      'Only one schedule per release is supported.',
+      identities.get('agent:' + agents[NATIVE_AGENT_PROFILE_LIMIT]!.id)!,
+      `At most ${NATIVE_AGENT_PROFILE_LIMIT} agent profiles are supported in this composer.`,
     );
   const declaredRef = (refs: readonly ExactRef[], value: unknown, revision?: unknown) =>
     refs.some((ref) => ref.id === value && (revision === undefined || ref.revision === revision));
-  const workflow = workflows[0];
-  if (workflow) {
+  const actionIds = new Set<string>();
+  for (const workflow of workflows) {
     const where = identities.get('workflow:' + workflow.id)!;
+    if (actionIds.has(workflow.actionId)) error(where, 'A capability action can bind only one native workflow.');
+    actionIds.add(workflow.actionId);
     const action = actions.find((entry) => entry.id === workflow.actionId);
     if (!action || action.kind !== 'capability')
       error(where, 'Expected a declared capability action for the workflow.');
@@ -483,8 +476,7 @@ export function compose(root: string, override?: Map<string, string>) {
         error(where, 'Agent output must have a declared exact contract reference.');
     }
   }
-  const trigger = triggers[0];
-  if (trigger && (!workflow || trigger.actionId !== workflow.actionId))
+  for (const trigger of triggers) if (!actionIds.has(trigger.actionId))
     error(
       identities.get('trigger:' + trigger.id)!,
       'Expected the exact declared workflow action for the schedule.',

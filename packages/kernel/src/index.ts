@@ -51,7 +51,7 @@ export type {
   RunStatus,
 } from './types.js';
 export { compileGraph, isValidMsBound } from './compile.js';
-export type { CompileGraphInput } from './compile.js';
+export type { CompileContractEnvironment, CompileGraphInput } from './compile.js';
 export { executeGraph, DEFAULT_MAX_STEPS } from './execute.js';
 export { computeGraphVersion, canonicalJson, canonicalSemanticForm } from './canonical.js';
 export { computeCapabilitySetVersion, computeActivationVersion } from './canonical.js';

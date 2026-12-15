@@ -1,6 +1,6 @@
 {
   "name": "@victframework/scaffolder",
-  "version": "0.4.0-rc.1",
+  "version": "0.4.0-r0.alpha.35d00e18",
   "type": "module",
   "description": "One-time SvelteKit application-host scaffolder for Vict: deterministic, non-destructive, path-safe, idempotent. Generates the generic VICT host, extension locations (code islands), and required configuration. Never overwrites application-owned files and never regenerates ordinary application code.",
   "exports": {
@@ -25,7 +25,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@victframework/application": "0.4.0-rc.1",
+    "@victframework/application": "0.4.0-r0.alpha.35d00e18",
     "yaml": "2.9.0"
   },
   "engines": {

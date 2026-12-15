@@ -8,10 +8,21 @@
     "node": ">=22.13.0"
   },
   "workspaces": [
-    "packages/*",
-    "examples/*",
-    "packs/*",
-    "apps/*"
+    "packages/contracts",
+    "packages/ui",
+    "packages/sdk",
+    "packages/application",
+    "packages/kernel",
+    "packages/appdata-sqlite",
+    "packages/runtime",
+    "packages/scaffolder",
+    "packages/ui-svelte",
+    "packages/control",
+    "packages/store-sqlite",
+    "packages/ui-ai-svelte",
+    "packages/mastra",
+    "packages/server",
+    "packages/store-postgres"
   ],
   "scripts": {
     "bench": "tsx scripts/benchmark.ts",
@@ -65,13 +76,29 @@
     "happy-dom": "^20.14.5",
     "js-yaml": "^4.1.0",
     "prettier": "^3.9.6",
-    "svelte": "^5.57.0",
+    "svelte": "5.57.0",
     "svelte-check": "^4.7.6",
     "tsx": "^4.23.13",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.68.0",
-    "vitest": "^4.1.11",
-    "zod": "^3.25.76"
+    "vitest": "4.1.11",
+    "zod": "3.25.76",
+    "vite": "6.4.3"
   },
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@mastra/core": "1.88.0",
+    "@mastra/memory": "file:.r0-inputs/mastra-memory-1.43.0-r0.mcp.0.tgz",
+    "@mastra/libsql": "file:.r0-inputs/mastra-libsql-1.34.0-r0.mcp.0.tgz",
+    "@mastra/schema-compat": "1.4.3",
+    "runed": "file:.r0-inputs/runed-0.37.1-r0.1.tgz",
+    "@mastra/observability": "1.17.5",
+    "@mastra/pg": "1.22.3",
+    "pg": "8.22.0"
+  },
+  "overrides": {
+    "@shadcn-svelte/primitives": {
+      "runed@^0.37.1": "0.37.1-r0.1"
+    }
+  }
 }

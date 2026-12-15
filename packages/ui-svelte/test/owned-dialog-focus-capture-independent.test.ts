@@ -12,12 +12,12 @@ function fixture() {
 }
 describe('independent optional early owned focus guard compatibility', () => {
   it('calls an existing focusin callback once, not for the separate focus event', () => {
-    const f = fixture(), focusIn = vi.fn();
+    const f = fixture(), focusIn = vi.fn((_event: FocusEvent) => {});
     const layer = registerOwnedPopupLayer({...f, kind: 'menu', getTrigger: () => f.trigger, onFocusIn: focusIn});
     cleanup.push(() => layer.dispose());
     f.first.focus();
     expect(focusIn).toHaveBeenCalledOnce();
-    expect(focusIn.mock.calls[0][0].type).toBe('focusin');
+    expect(focusIn.mock.calls[0]![0].type).toBe('focusin');
   });
   it('orders an opted-in capture before target focus and legacy focusin afterward', () => {
     const f = fixture(), order: string[] = [];

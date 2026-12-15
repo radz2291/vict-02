@@ -59,8 +59,8 @@ export function createLocalDescriptionSlot<Host>(options: {
       throw new DescriptionError('SOURCE_CONFLICT');
     }
     const deploymentRef = structuralToken(mounted.deploymentRef);
-    const { renderer, dataAdapter, componentRegistry, selectedActivationVersion } =
-      mounted.bindings;
+    const { renderer, dataAdapter, componentRegistry, selectedActivationVersion,
+      selectedActivationReferences, selectedCompositionVersion } = mounted.bindings;
     const context: CompileReleaseContext = Object.freeze({
       renderer: Object.freeze({ id: renderer.id, revision: renderer.revision }),
       dataAdapter: Object.freeze({ id: dataAdapter.id, revision: dataAdapter.revision }),
@@ -78,6 +78,11 @@ export function createLocalDescriptionSlot<Host>(options: {
           }
         : {}),
       ...(selectedActivationVersion === undefined ? {} : { selectedActivationVersion }),
+      ...(selectedActivationReferences === undefined ? {} : {
+        selectedActivationReferences: Object.freeze(selectedActivationReferences.map((ref) =>
+          Object.freeze({ graphId: ref.graphId, activationVersion: ref.activationVersion }))),
+      }),
+      ...(selectedCompositionVersion === undefined ? {} : { selectedCompositionVersion }),
     });
     const { plan, host, runtime, nativeEvidence } = mounted;
     const bound = compileApplicationRelease(mounted.releaseManifest, plan, context);

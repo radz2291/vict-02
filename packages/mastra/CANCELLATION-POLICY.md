@@ -48,3 +48,21 @@ commit or rejection. Explicit test-only deadline injection remains available to
 test cancellation without waiting for production wall time. The adapter-node
 launcher uses its documented `BODY_SIZE_LIMIT=Infinity` disabling configuration;
 this is the upstream HTTP adapter's supported mode, not an agent count policy.
+
+## Interrupted public text
+
+An explicit provider output limit and a lost provider stream are failures, not
+successful answers or user Stops. After a producer-side error or missing
+terminal, VICT can recover already delivered public text from an output-only
+turn. Recovery requires the original native user row in the same actor-scoped
+thread and no native response rows for the current turn. The adapter writes one
+deterministic assistant row to the existing Mastra memory store and verifies its
+content and closed completion marker before emitting the failure receipt
+`VICT_AGENT_PROVIDER_STREAM_DROPPED`. This does not retry the provider, create a
+second transcript, expose provider errors, or persist reasoning.
+
+A user Stop never creates this recovery row or its marker. Mastra's own native
+Stop settlement and writes are unchanged. Mixed tool/response histories are
+outside this recovery path: the adapter will not append, duplicate or merge tool
+calls, tool results, or previously committed assistant parts. An interrupted
+turn without a durable recovery witness retains its generic failure status.

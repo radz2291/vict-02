@@ -19,10 +19,11 @@ import {
 describe('adapter compatibility marker (MSTR-002)', () => {
   it('pins exact versions for every runtime-affecting Mastra package actually used', () => {
     expect(MASTRA_PINNED_VERSIONS).toEqual({
-      '@mastra/core': '1.64.0',
-      '@mastra/memory': '1.28.2',
-      '@mastra/libsql': '1.22.3',
+      '@mastra/core': '1.88.0-alpha.10',
+      '@mastra/memory': '1.43.0-alpha.7.r0.4',
+      '@mastra/libsql': '1.34.0-alpha.5.r0.2',
       '@mastra/observability': '1.17.5',
+      '@mastra/schema-compat': '1.4.3-alpha.0',
     });
     expect(MASTRA_ADAPTER_COMPATIBILITY.id).toBe('@victframework/mastra');
     expect(MASTRA_ADAPTER_COMPATIBILITY.runtimePackages).toEqual(MASTRA_PINNED_VERSIONS);
@@ -81,7 +82,7 @@ describe('adapter compatibility marker (MSTR-002)', () => {
     if (a.ok && b.ok) {
       expect(a.value.agentProfileVersion).not.toBe(b.value.agentProfileVersion);
     }
-    expect(MASTRA_ADAPTER_COMPATIBILITY.revision).toBe('6');
+    expect(MASTRA_ADAPTER_COMPATIBILITY.revision).toBe('12-r0-local');
     expect(previous.ok).toBe(true);
     if (a.ok && previous.ok) {
       expect(a.value.agentProfileVersion).not.toBe(previous.value.agentProfileVersion);

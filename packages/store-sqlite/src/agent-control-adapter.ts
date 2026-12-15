@@ -310,6 +310,8 @@ interface TurnRow {
   agent_profile_version: string;
   activation_version: string | null;
   application_release_version: string | null;
+  admission_json: string | null;
+  admission_request_digest: string | null;
   input_summary: string;
   status: string;
   created_at: string;
@@ -330,6 +332,12 @@ function rowToTurn(row: TurnRow): AgentTurnRecord {
     agentProfileVersion: row.agent_profile_version,
     activationVersion: row.activation_version ?? undefined,
     applicationReleaseVersion: row.application_release_version ?? undefined,
+    ...(row.admission_json != null
+      ? { admission: JSON.parse(row.admission_json) as NonNullable<AgentTurnRecord['admission']> }
+      : {}),
+    ...(row.admission_request_digest != null
+      ? { admissionRequestDigest: row.admission_request_digest }
+      : {}),
     inputSummary: row.input_summary,
     status: row.status as AgentTurnRecord['status'],
     createdAt: fromIso(row.created_at),
@@ -1400,9 +1408,9 @@ export function createSqliteAgentControlStores(
           db.prepare(
             `INSERT INTO vict_agent_turn
               (turn_id, stream_id, thread_id, actor_id, agent_profile_version, activation_version,
-               application_release_version, input_summary, status, created_at, updated_at,
-               terminal_at, error_code, trace_id, vict_run_id, mastra_run_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+               application_release_version, admission_json, admission_request_digest, input_summary,
+               status, created_at, updated_at, terminal_at, error_code, trace_id, vict_run_id, mastra_run_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           ).run(
             record.turnId,
             record.streamId,
@@ -1411,6 +1419,8 @@ export function createSqliteAgentControlStores(
             record.agentProfileVersion,
             record.activationVersion ?? null,
             record.applicationReleaseVersion ?? null,
+            record.admission === undefined ? null : JSON.stringify(record.admission),
+            record.admissionRequestDigest ?? null,
             record.inputSummary,
             record.status,
             toIso(record.createdAt),

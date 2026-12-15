@@ -782,6 +782,16 @@ export const SCHEMA_MIGRATIONS: readonly Migration[] = [
         ON vict_command_confirmation_receipt (actor_id, command, prepare_idempotency_key, replacement_attempt_no);`,
     ],
   },
+  {
+    // Existing turns have no selected-provider provenance. Leave them
+    // untouched rather than inventing a historical admission binding.
+    version: 12,
+    name: 'agent-turn-admission-binding',
+    statements: [
+      `ALTER TABLE vict_agent_turn ADD COLUMN admission_json TEXT;`,
+      `ALTER TABLE vict_agent_turn ADD COLUMN admission_request_digest TEXT;`,
+    ],
+  },
 ];
 
 /** The highest schema version this adapter understands. */

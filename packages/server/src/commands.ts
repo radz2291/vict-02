@@ -15,6 +15,8 @@ import type {
 } from '@victframework/runtime';
 import {
   COMMAND_IDEMPOTENCY_KEY_PATTERN,
+  snapshotAgentTurnFileRefs,
+  type AgentTurnFileRef,
   toCanonicalJson,
   VictControlError,
   VictStoreError,
@@ -256,7 +258,15 @@ const COMMAND_REGISTRY: Readonly<Record<VictCommandName, CommandSpec>> = {
   },
   'agent.turn.start': {
     scope: 'agent.turn.start',
-    fields: ['threadId', 'input', 'applicationReleaseVersion'],
+    fields: [
+      'threadId',
+      'input',
+      'applicationReleaseVersion',
+      'selectionId',
+      'expectedReleaseSelectionRevision',
+      'expectedSettingsRevision',
+      'fileRefs',
+    ],
     mutation: true,
   },
   'agent.turn.cancel': {
@@ -426,6 +436,10 @@ export interface VictCommandServiceOptions {
   readonly controlPlane: ControlPlanePort;
   /** The composed agent-turn service (optional in governance-only deployments). */
   readonly turnService?: TurnServiceLike;
+  /** Trusted host's inline agent-turn input allowance, in UTF-8 bytes.
+   * Omission selects the legacy 8,000 UTF-16 code-unit command behavior.
+   * The HTTP request-body guard applies independently. */
+  readonly agentTurnInputMaxBytes?: number;
   readonly clock?: () => number;
   /** The remote Application data/action boundary. */
   readonly appData?: AppDataPort;
@@ -478,7 +492,16 @@ export interface VictCommandServiceOptions {
 export interface TurnServicePort {
   startTurn(
     actor: ServerActorContext,
-    input: { threadId: string; input: string },
+    input: {
+      threadId: string;
+      input: string;
+      applicationReleaseVersion?: string;
+      selectionId?: string;
+      expectedReleaseSelectionRevision?: number;
+      expectedSettingsRevision?: string;
+      fileRefs?: readonly AgentTurnFileRef[];
+      idempotencyKey?: string;
+    },
   ): Promise<unknown>;
   cancelTurn(
     actor: ServerActorContext,
@@ -502,6 +525,16 @@ type TurnServiceLike = TurnServicePort;
 export interface AppDataPort {
   query(actor: ServerActorContext, input: Record<string, unknown>): Promise<unknown>;
   mutate(actor: ServerActorContext, input: Record<string, unknown>): Promise<unknown>;
+}
+
+function requiredTurnSelectionRevision(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+    throw new VictControlError(
+      'VICT_COMMAND_FIELD_INVALID',
+      'expectedReleaseSelectionRevision must be a positive safe integer.',
+    );
+  }
+  return value;
 }
 
 /** Bounded field validation helpers (closed schemas; fail closed). */
@@ -678,6 +711,17 @@ function safeActivationProjection(activation: StoredActivation): Record<string, 
 function boundedString(value: unknown, field: string, max: number): string {
   if (typeof value !== 'string' || value.length > max) {
     throw new VictControlError('VICT_COMMAND_FIELD_INVALID', `${field} must be a bounded string.`);
+  }
+  return value;
+}
+
+function turnInput(value: unknown, maxBytes: number | undefined): string {
+  if (maxBytes === undefined) return boundedString(value, 'input', 8000);
+  if (typeof value !== 'string') {
+    throw new VictControlError('VICT_COMMAND_FIELD_INVALID', 'input must be a string.');
+  }
+  if (Buffer.byteLength(value, 'utf8') > maxBytes) {
+    throw new VictControlError('VICT_TURN_INPUT_TOO_LARGE', 'input exceeds the host byte limit.');
   }
   return value;
 }
@@ -940,12 +984,18 @@ export class VictCommandService {
   readonly #owner: string;
   readonly #leaseMs: number;
   readonly #confirmationTtlMs: number;
+  readonly #agentTurnInputMaxBytes: number | undefined;
   /** Monotonic disambiguator for per-access protected-detail audit ids. */
   #detailAuditSeq = 0;
   /** Opaque receiptId generator nonce (never derived from payload bytes). */
   #confirmationSeq = 0;
 
   constructor(options: VictCommandServiceOptions) {
+    const inputMaxBytes = options.agentTurnInputMaxBytes;
+    if (inputMaxBytes !== undefined && (!Number.isSafeInteger(inputMaxBytes) || inputMaxBytes < 1)) {
+      throw new RangeError('agentTurnInputMaxBytes must be a positive safe integer.');
+    }
+    this.#agentTurnInputMaxBytes = inputMaxBytes;
     this.#options = options;
     this.#leaseMs = options.idempotencyLeaseMs ?? 60_000;
     this.#confirmationTtlMs = options.confirmationTtlMs ?? DEFAULT_CONFIRMATION_TTL_MS;
@@ -2396,10 +2446,42 @@ export class VictCommandService {
         });
       }
       case 'agent.turn.start': {
+        const fileRefs = payload.fileRefs === undefined ? undefined : snapshotAgentTurnFileRefs(payload.fileRefs);
+        if (payload.fileRefs !== undefined && !fileRefs) {
+          throw new VictControlError('VICT_TURN_FILE_SELECTION_INVALID', 'The selected file references are not valid.');
+        }
         const turnService = requireTurnService(this.#options.turnService);
         const result = (await turnService.startTurn(actor, {
           threadId: boundedId(payload.threadId, 'threadId'),
-          input: boundedString(payload.input, 'input', 8000),
+          input: turnInput(payload.input, this.#agentTurnInputMaxBytes),
+          ...(fileRefs ? { fileRefs } : {}),
+          ...(payload.applicationReleaseVersion !== undefined
+            ? {
+                applicationReleaseVersion: boundedId(
+                  payload.applicationReleaseVersion,
+                  'applicationReleaseVersion',
+                ),
+              }
+            : {}),
+          ...(payload.selectionId !== undefined
+            ? { selectionId: boundedId(payload.selectionId, 'selectionId') }
+            : {}),
+          ...(payload.expectedReleaseSelectionRevision !== undefined
+            ? {
+                expectedReleaseSelectionRevision: requiredTurnSelectionRevision(
+                  payload.expectedReleaseSelectionRevision,
+                ),
+              }
+            : {}),
+          ...(payload.expectedSettingsRevision !== undefined
+            ? {
+                expectedSettingsRevision: boundedId(
+                  payload.expectedSettingsRevision,
+                  'expectedSettingsRevision',
+                ),
+              }
+            : {}),
+          ...(typeof idempotencyKey === 'string' ? { idempotencyKey } : {}),
         })) as { turn: { turnId: string; streamId: string } };
         return ok({ turnId: result.turn.turnId, streamId: result.turn.streamId });
       }

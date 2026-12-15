@@ -1,6 +1,8 @@
 /*! Quellight modified this adapter for VHOST-025 to verify current durable message IDs and final assistant text and preserve output-free saves. See NOTICE and LICENSE. */
 import { nativeRecallToolBinding } from './native-recall.js';
 import { Agent } from '@mastra/core/agent';
+import { ModelRouterLanguageModel } from '@mastra/core/llm';
+import { RequestContext } from '@mastra/core/request-context';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { removeWorkingMemoryTags } from '@mastra/core/memory';
 import { Mastra } from '@mastra/core';
@@ -16,8 +18,9 @@ import { MastraMemoryService } from './native-memory.js';
 import { HostedPostgresMastraStore } from './postgres-storage.js';
 import { MastraSanitizedLogger } from './safe-logger.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { awaitAgentDelivery } from '@victframework/runtime';
+import { awaitAgentDelivery, snapshotAgentTurnFileRefs } from '@victframework/runtime';
 import type {
   AgentProfileActivation,
   AgentTurnExecutionContext,
@@ -42,11 +45,21 @@ import {
 import {
   normalizeCapabilityToolResultEvent,
   sanitizeCapabilityToolName,
+  isGovernedDiscoveryReadTool,
   capabilityInputValidationHooks,
 } from './tool-bridge.js';
 import { isCapabilityToolFailureCode } from './tool-bridge.js';
 import { inspectControlField } from './control-envelope.js';
 import { VictMastraCompositionError } from './memory.js';
+import { governedToolSearchTools, openGovernedToolSearch, type GovernedToolSearchPolicy } from './governed-tool-search.js';
+import { governedSkillToolNames, openGovernedSkills, type GovernedSkillPolicy } from './governed-skills.js';
+import { LibSQLStore } from '@mastra/libsql';
+import { bindSharedWorkingMemoryModel, isConcreteWorkingMemoryModel, openSharedWorkingMemoryTurn,
+  type SharedWorkingMemoryPolicy, type SharedWorkingMemoryTurn } from './shared-working-memory.js';
+import { routeForGovernedFileContext, openGovernedFileContext,
+  type OpenGovernedFileContext } from './governed-file-context.js';
+import { appendSettledGuardedToolTurn } from './guarded-completion.js';
+import { assertBranchStoreAgentMode, guardedBranchLifecycle, guardedBranchMemoryOptions, isGuardedBranchStore } from './branch-store-protection.js';
 
 /**
  * The Mastra-backed `ProductAgentPort` implementation (Stage 06A).
@@ -124,7 +137,29 @@ export interface MastraTracingPolicy {
 }
 
 /** Configuration for one adapter instance. */
+/** Plain, already authorized user-visible conversation text; never tool or private memory. */
+export type MastraSharedConversationMessage = Readonly<{ role: 'user' | 'assistant'; content: string }>;
+
+/** Host-only opt-in for an activation with no implicit memory input. */
+export interface MastraSharedConversationBinding {
+  /** Explicit private context, separately authorized for this local native turn. */
+  readonly workingMemory?: SharedWorkingMemoryPolicy;
+  /** Stable participant identity selected by server admission, never a browser author label. */
+  readonly participantId: string;
+  /** The host must authorize the frozen request and participant against the admitted conversation. */
+  readPublicMessages(request: Readonly<Pick<AgentTurnRequest, 'turnId' | 'threadId' | 'actorId'>>):
+    Promise<readonly MastraSharedConversationMessage[]>;
+}
+
+export type MastraSelectedFilePolicy = Readonly<Pick<OpenGovernedFileContext,'refs'|'admit'|'mediaType'> & {
+  workspaceId:string;
+  providerConnectionId:string;
+}>;
+
 export interface MastraProductAgentConfig {
+  /** Requires a fresh one-turn adapter on the exact supported native route. */
+  readonly selectedFileContext?: MastraSelectedFilePolicy;
+  readonly sharedConversation?: MastraSharedConversationBinding;
   /** The dedicated file-backed Mastra store (physically separate from VICT stores). */
   readonly store: VictMastraStore;
   /**
@@ -162,6 +197,9 @@ export interface MastraProductAgentConfig {
   readonly threadCoordinator: MastraThreadCoordination;
   /** Exact policy service for the opt-in managed-context compatibility profile. */
   readonly managedMemory?: MastraMemoryService;
+  /** Optional read-only skill admission. This never changes the capability envelope. */
+  readonly governedSkills?: GovernedSkillPolicy;
+  readonly governedToolSearch?: GovernedToolSearchPolicy;
   /**
    * Stage 06B: the governed capability tools built by the VICT tool bridge
    * from THIS activation's frozen authority envelope. The adapter verifies
@@ -414,12 +452,17 @@ export class MastraProductAgent implements ProductAgentPort {
   readonly #activation: AgentProfileActivation;
   /** Defensively captured configuration — caller mutation is invisible. */
   readonly #store: VictMastraStore;
+  readonly #sharedConversation?: MastraSharedConversationBinding;
+  readonly #workingMemoryModel?: Readonly<{providerId:string;modelId:string}>;
+  readonly #selectedFiles?: MastraSelectedFilePolicy & {readonly model:ModelRouterLanguageModel};
   readonly #logger: MastraSanitizedLogger;
   readonly #threadCoordinator: MastraThreadCoordination;
   readonly #tracing: Readonly<Required<MastraTracingPolicy>>;
   readonly #agent: Agent;
   readonly #memory: Memory;
   readonly #managedContext?: ReturnType<MastraMemoryService['bindContext']>;
+  readonly #governedSkills?: GovernedSkillPolicy;
+  readonly #discovery?: Readonly<{policy:GovernedToolSearchPolicy;candidates:readonly {ref:{id:string;revision:string};name:string;tool:unknown}[]}>;
   readonly #observability: Observability | undefined;
   readonly #metadata: Readonly<MastraAdapterMetadata>;
   /** Threads known for quiescence bookkeeping (ids only, never ownership). */
@@ -439,6 +482,7 @@ export class MastraProductAgent implements ProductAgentPort {
   readonly #turnScope = new AsyncLocalStorage<{
     remainingToolCalls: number | null;
     budgetDenied: boolean;
+    workingMemory?: SharedWorkingMemoryTurn;
   }>();
 
   private constructor(
@@ -458,12 +502,33 @@ export class MastraProductAgent implements ProductAgentPort {
       );
     }
     this.#store = config.store;
+    if (config.selectedFileContext && model instanceof ModelRouterLanguageModel) {
+      const file = config.selectedFileContext;
+      const refs = snapshotAgentTurnFileRefs(file.refs);
+      if(!refs)throw new VictMastraCompositionError('Invalid selected file references.');
+      this.#selectedFiles = Object.freeze({refs,mediaType:file.mediaType,workspaceId:file.workspaceId,
+        providerConnectionId:file.providerConnectionId,admit:file.admit.bind(file),model});
+    }
+    if (config.sharedConversation) {
+      this.#sharedConversation = Object.freeze({
+        participantId: config.sharedConversation.participantId,
+        readPublicMessages: config.sharedConversation.readPublicMessages.bind(config.sharedConversation),
+        ...(config.sharedConversation.workingMemory ? {workingMemory:Object.freeze({
+          admit:config.sharedConversation.workingMemory.admit.bind(config.sharedConversation.workingMemory),
+          requiredForModelEgress:true as const,
+        })} : {}),
+      });
+    }
     this.#logger =
       config.logger ??
       (config.store instanceof HostedPostgresMastraStore
         ? config.store.safeLogger
         : new MastraSanitizedLogger());
     this.#threadCoordinator = config.threadCoordinator;
+    this.#governedSkills = config.governedSkills && Object.freeze({
+      workspaceId: config.governedSkills.workspaceId,
+      admit: config.governedSkills.admit.bind(config.governedSkills),
+    });
     this.#tracing = validateAndFreezeTracingPolicy(config.tracing);
     this.#metadata = deepFreeze(metadata);
     const profile = activation.profile.profile;
@@ -478,8 +543,10 @@ export class MastraProductAgent implements ProductAgentPort {
       );
     this.#memory = new Memory({
       storage: this.#store,
+      ...guardedBranchMemoryOptions(this.#store),
       options: {
         lastMessages: memoryConfig.lastMessages === false ? false : memoryConfig.lastMessages,
+        ...(config.sharedConversation ? {semanticRecall:false,observationalMemory:false} : {}),
         workingMemory: {
           enabled: memoryConfig.workingMemory.enabled,
           ...(memoryConfig.workingMemory.template !== undefined
@@ -535,15 +602,39 @@ export class MastraProductAgent implements ProductAgentPort {
       tools[toolName] = tool;
     }
     this.#pinnedToolNames = new Set(Object.keys(tools));
+    const eagerTools={...tools};
+    if (config.governedToolSearch) {
+      const source=config.governedToolSearch;
+      const refs=source.candidates.map(({id,revision})=>Object.freeze({id,revision}));
+      const exact=new Set<string>();
+      const candidates=refs.map(ref=>{
+        const name=sanitizeCapabilityToolName(ref.id);
+        if(exact.has(name)||!activation.capabilities.some(row=>row.id===ref.id&&row.revision===ref.revision)||
+           !Object.hasOwn(config.capabilityTools??{},name)||!isGovernedDiscoveryReadTool(tools[name],ref.id,ref.revision))throw new VictMastraCompositionError('Tool discovery needs an exact admitted capability.');
+        exact.add(name);
+        delete eagerTools[name];
+        return Object.freeze({ref,name,tool:tools[name]});
+      });
+      if(governedToolSearchTools.some(name=>Object.hasOwn(tools,name)))
+        throw new VictMastraCompositionError('Tool discovery helper collides with an admitted tool.');
+      this.#discovery=Object.freeze({policy:Object.freeze({workspaceId:source.workspaceId,admit:source.admit.bind(source),candidates:Object.freeze(refs)}),
+        candidates:Object.freeze(candidates)});
+    }
 
     // The REAL pinned Mastra Agent, derived from the frozen snapshot, bound
     // to the ONE model instance the factory produced.
+    const scopedModel = this.#sharedConversation?.workingMemory;
+    if(scopedModel && isConcreteWorkingMemoryModel(model)) {
+      this.#workingMemoryModel = Object.freeze({providerId:model.provider,modelId:model.modelId});
+    }
     this.#agent = new Agent({
       id: `vict-agent-${profile.id}`,
       name: profile.id,
       instructions: activation.instructions.artifact.text,
-      model: model as never,
-      ...(Object.keys(tools).length > 0 ? { tools: tools as never } : {}),
+      model: (scopedModel && isConcreteWorkingMemoryModel(model)
+        ? bindSharedWorkingMemoryModel(model, () => this.#turnScope.getStore()?.workingMemory, true)
+        : model) as never,
+      ...(Object.keys(eagerTools).length > 0 ? { tools: eagerTools as never } : {}),
       memory: this.#memory,
       hooks: capabilityInputValidationHooks(tools),
     });
@@ -558,6 +649,7 @@ export class MastraProductAgent implements ProductAgentPort {
       const mastra = new Mastra({
         agents: { [profile.id]: this.#agent },
         storage: this.#store,
+      ...guardedBranchMemoryOptions(this.#store),
         observability,
         logger: this.#logger,
       });
@@ -568,6 +660,7 @@ export class MastraProductAgent implements ProductAgentPort {
       void new Mastra({
         agents: { [profile.id]: this.#agent },
         storage: this.#store,
+      ...guardedBranchMemoryOptions(this.#store),
         logger: this.#logger,
       });
     }
@@ -605,7 +698,38 @@ export class MastraProductAgent implements ProductAgentPort {
     ) {
       throw new VictMastraCompositionError('Hosted storage requires its own durable coordinator.');
     }
-    const managed = activation.memoryPolicy.artifact.config.managedContext;
+    const policy = activation.memoryPolicy.artifact.config;
+    const shared = config.sharedConversation;
+    assertBranchStoreAgentMode(config.store, shared !== undefined);
+    if (shared &&
+        (shared.participantId !== activation.profile.profile.id || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(shared.participantId) ||
+         typeof shared.readPublicMessages !== 'function' || policy.lastMessages !== false ||
+         policy.workingMemory.enabled || policy.semanticRecall !== false || policy.managedContext ||
+         config.managedMemory || config.capabilityTools?.recall !== undefined)) {
+      throw new VictMastraCompositionError('Shared conversation requires explicit text context and no implicit memory or recall.');
+    }
+    if (shared?.workingMemory !== undefined &&
+        (!shared.workingMemory || typeof shared.workingMemory.admit !== 'function' ||
+          shared.workingMemory.requiredForModelEgress !== true ||
+          !(config.store instanceof LibSQLStore) || isGuardedBranchStore(config.store) ||
+          Object.keys(config.capabilityTools ?? {}).length !== 0 || activation.helperTools.length !== 0 ||
+          (config.governedSkills !== undefined || config.governedToolSearch !== undefined) ||
+          validateAndFreezeTracingPolicy(config.tracing).sampling.type !== 'never')) {
+      throw new VictMastraCompositionError('Explicit working memory requires a qualified local text-only turn without tracing or tools.');
+    }
+    const file = config.selectedFileContext;
+    if (file !== undefined &&
+        (!file || !shared || shared.workingMemory !== undefined ||
+          typeof file.admit !== 'function' || !snapshotAgentTurnFileRefs(file.refs) ||
+          typeof file.workspaceId !== 'string' || !file.workspaceId ||
+          typeof file.providerConnectionId !== 'string' || !file.providerConnectionId ||
+          !(config.store instanceof LibSQLStore) || isGuardedBranchStore(config.store) ||
+          Object.keys(config.capabilityTools ?? {}).length !== 0 || activation.helperTools.length !== 0 ||
+          (config.governedSkills !== undefined || config.governedToolSearch !== undefined) ||
+          validateAndFreezeTracingPolicy(config.tracing).sampling.type !== 'never')) {
+      throw new VictMastraCompositionError('Selected file context requires a qualified local text-only turn without tracing or tools.');
+    }
+    const managed = policy.managedContext;
     if (managed) {
       if (
         !(config.store instanceof HostedPostgresMastraStore) ||
@@ -652,6 +776,13 @@ export class MastraProductAgent implements ProductAgentPort {
         : typeof model?.provider === 'string' && typeof model?.modelId === 'string'
           ? `${model.provider}/${model.modelId}`
           : undefined;
+    if (shared?.workingMemory && !isConcreteWorkingMemoryModel(model))
+      throw new VictMastraCompositionError('Explicit working memory requires one concrete unwrapped V2 model.');
+    const fileRoute = file && routeForGovernedFileContext(file.mediaType);
+    if (fileRoute && (!(model instanceof ModelRouterLanguageModel) ||
+      model.provider !== fileRoute.providerId ||
+      model.modelId !== fileRoute.modelId || model.specificationVersion !== 'v2'))
+      throw new VictMastraCompositionError('Selected file context requires the exact qualified model.');
     return new MastraProductAgent(activation, config, model, {
       agentProfileVersion: activation.agentProfileVersion,
       activationVersion: activation.activationVersion,
@@ -701,13 +832,14 @@ export class MastraProductAgent implements ProductAgentPort {
   }
 
   /**
-   * Orderly shutdown: settle background memory saves, wait for the pinned
+   * After the owner stops admission, drain active turn streams, settle background memory saves, wait for the pinned
    * store's message persistence to go QUIESCENT (the pinned Mastra save
    * queue is debounced behind `settled()`), and flush buffered
    * observability spans so a following store close never loses durable
    * records (close/reopen and fresh-process fixtures rely on this).
    */
   async flush(): Promise<void> {
+    await Promise.allSettled(this.#activeTurns);
     try {
       await this.#memory.settled();
     } catch {
@@ -828,6 +960,8 @@ export class MastraProductAgent implements ProductAgentPort {
     return this.#metadata.agentProfileVersion;
   }
 
+  readonly #activeTurns = new Set<Promise<AgentTurnOutcome>>();
+
   /** Run one turn against the pinned snapshot (see module docs). */
   async runTurn(
     request: AgentTurnRequest,
@@ -836,7 +970,7 @@ export class MastraProductAgent implements ProductAgentPort {
     // The whole turn runs inside its own tool-budget scope: counts are
     // turn-local and can never leak between concurrent turns; the
     // authoritative denial flag lives in the same scope.
-    return this.#turnScope.run(
+    const run = this.#turnScope.run(
       {
         remainingToolCalls:
           this.#activation.profile.profile.turnPolicy.schema === 'vict.agent-turn-policy@2'
@@ -846,6 +980,12 @@ export class MastraProductAgent implements ProductAgentPort {
       },
       () => this.#runTurnScoped(request, context),
     );
+    this.#activeTurns.add(run);
+    try {
+      return await run;
+    } finally {
+      this.#activeTurns.delete(run);
+    }
   }
 
   async #runTurnScoped(
@@ -910,6 +1050,9 @@ export class MastraProductAgent implements ProductAgentPort {
       return await turnFailure(code);
     }
 
+    let skills: Awaited<ReturnType<typeof openGovernedSkills>>;
+    let discovery: Awaited<ReturnType<typeof openGovernedToolSearch>>;
+    let fileContext: ReturnType<typeof openGovernedFileContext>|undefined;
     const execute = async (): Promise<AgentTurnOutcome> => {
       try {
         // 1. Neutral input processors (declared order) transform the input
@@ -934,6 +1077,8 @@ export class MastraProductAgent implements ProductAgentPort {
 
         // 2. The REAL pinned Mastra stream, memory-scoped by VICT identities.
         const memoryResource = `vict-actor-${request.actorId}`;
+        const guardedStore = isGuardedBranchStore(this.#store);
+        let guardedToolTurn = guardedStore && this.#activation.capabilities.length > 0;
         let stream;
         try {
           const memoryThread = await this.#ensureThread(request.threadId, memoryResource);
@@ -952,13 +1097,70 @@ export class MastraProductAgent implements ProductAgentPort {
               revision: this.#activation.memoryPolicy.artifact.revision,
             },
           });
+          const shared = this.#sharedConversation;
+          const publicContext = shared && await shared.readPublicMessages(Object.freeze({
+            turnId: request.turnId, threadId: request.threadId, actorId: request.actorId,
+          }));
+          if (shared && (!Array.isArray(publicContext) || publicContext.some((message) =>
+            !message || (message.role !== 'user' && message.role !== 'assistant') ||
+            typeof message.content !== 'string'))) {
+            throw new VictMastraCompositionError('Shared conversation supplied invalid message context.');
+          }
+          context.abortSignal?.throwIfAborted();
+          if (this.#governedSkills && !governedSkillToolNames.some(name => this.#pinnedToolNames.has(name))) {
+            skills = await openGovernedSkills(this.#governedSkills, {
+              actorId: request.actorId, threadId: request.threadId, turnId: request.turnId,
+              agentProfileVersion: this.#metadata.agentProfileVersion,
+              activationVersion: this.#activation.activationVersion,
+            }, context.abortSignal, () => this.#toolBudgetGate() === 'allowed');
+          }
+          context.abortSignal?.throwIfAborted();
+          // Admitted read-only skills still cause native tool continuations, which
+          // must use the same settled append as effect-tool turns on a guarded store.
+          if(this.#discovery){
+            discovery=await openGovernedToolSearch(this.#discovery.policy,{
+              actorId:request.actorId,threadId:request.threadId,turnId:request.turnId,
+              agentProfileVersion:this.#metadata.agentProfileVersion,activationVersion:this.#activation.activationVersion,
+            },this.#discovery.candidates,context.abortSignal,()=>this.#toolBudgetGate()==='allowed');
+          }
+          if (guardedStore && (skills||discovery)) guardedToolTurn = true;
+          const turnScope = this.#turnScope.getStore();
+          if (shared?.workingMemory) {
+            if (!this.#workingMemoryModel || !turnScope) throw new VictMastraCompositionError('Missing private turn scope.');
+            turnScope.workingMemory = openSharedWorkingMemoryTurn(shared.workingMemory, Object.freeze({
+              actorId:request.actorId, threadId:request.threadId, turnId:request.turnId, participantId:shared.participantId,
+              activationVersion:this.#activation.activationVersion, agentProfileVersion:this.#activation.agentProfileVersion,
+              ...this.#workingMemoryModel,
+            }), this.#memory, context.abortSignal);
+          }
+          const selectedFiles = this.#selectedFiles;
+          const fileRequestContext = selectedFiles ? new RequestContext() : undefined;
+          if (selectedFiles && fileRequestContext) {
+            if(!context.abortSignal)throw new VictMastraCompositionError('Missing selected file cancellation scope.');
+            const fileRoute = routeForGovernedFileContext(selectedFiles.mediaType);
+            fileContext = openGovernedFileContext({
+              refs:selectedFiles.refs, mediaType:selectedFiles.mediaType, model:selectedFiles.model, requestContext:fileRequestContext,
+              abortSignal:context.abortSignal, admit:selectedFiles.admit,
+              scope:{
+                actorId:request.actorId, threadId:request.threadId, turnId:request.turnId,
+                workspaceId:selectedFiles.workspaceId, providerConnectionId:selectedFiles.providerConnectionId,
+                providerId:fileRoute.providerId, modelId:fileRoute.modelId,
+              },
+            });
+          }
           stream = await this.#agent.stream(inputText, {
+            ...(fileContext ? { requestContext:fileRequestContext, inputProcessors:[fileContext.processor] }
+              : skills||discovery ? { inputProcessors:[...(discovery?[discovery.processor]:[]),...(skills?[skills.processor]:[])] } : {}),
+            ...(publicContext ? { context: publicContext.map(({ role, content }) => ({ role, content })) } : {}),
             ...(selected ? { context: selected.context, system: selected.systemMessage } : {}),
-            memory: { thread: memoryThread, resource: memoryResource },
-            // Durable milestone discipline: messages flush to the dedicated
-            // store at each step finish (not only via the debounced queue), so
-            // a turn's content is durable before the terminal event.
-            savePerStep: true,
+            memory: {
+              thread: memoryThread,
+              resource: memoryResource,
+              ...(guardedToolTurn ? { options: { readOnly: true } } : {}),
+            },
+            // Guarded tool continuation may revisit an earlier assistant ID.
+            // Read only until the one settled append; keep per-step writes elsewhere.
+            savePerStep: !guardedToolTurn,
             ...(profile.turnPolicy.schema === 'vict.agent-turn-policy@2'
               ? { stopWhen: () => false }
               : { maxSteps: profile.turnPolicy.maxSteps }),
@@ -972,7 +1174,9 @@ export class MastraProductAgent implements ProductAgentPort {
               ...(generation.maxOutputTokens !== undefined
                 ? { maxOutputTokens: generation.maxOutputTokens }
                 : {}),
-              ...(generation.maxRetries !== undefined ? { maxRetries: generation.maxRetries } : {}),
+              ...(selectedFiles ? { maxRetries:0 } : generation.maxRetries !== undefined
+                ? { maxRetries: generation.maxRetries }
+                : {}),
             },
             ...(context.abortSignal !== undefined ? { abortSignal: context.abortSignal } : {}),
             tracingOptions: {
@@ -1002,14 +1206,16 @@ export class MastraProductAgent implements ProductAgentPort {
           return await turnFailure('VICT_AGENT_TURN_FAILED');
         }
 
-        await emit({ kind: 'response.started' });
-
         // 3. Normalize the stream deterministically; sanitize every failure.
         let completedText = '';
         let usage: AgentStreamUsage | undefined;
         let status: AgentTurnOutcome['status'] = 'completed';
         let errorCode: string | undefined;
         let toolLimitExceeded = false;
+        let completedSteps = 0;
+        let stepLimitExceeded = false;
+        let nativeStreamDropped = false;
+        let terminalSeen = false;
         const pendingToolCalls = new Map<string, string>();
         // Occurrence terminal-milestone discipline (Stage 06B tool-state
         // truthfulness): the FIRST terminal milestone for a tool-call
@@ -1045,8 +1251,21 @@ export class MastraProductAgent implements ProductAgentPort {
           }
         };
 
+        const outputStream = stream.fullStream;
+        // Only producer-side failure is an interrupted provider stream. A
+        // failed public sink or owner Stop must never create a recovery row.
+        const nativeChunks = async function* () {
+          try {
+            yield* outputStream.values({ preventCancel: true });
+          } catch (error) {
+            nativeStreamDropped = !terminalSeen && !context.abortSignal?.aborted;
+            throw error;
+          }
+        };
         try {
-          for await (const chunk of stream.fullStream) {
+          await emit({ kind: 'response.started' });
+          for await (const chunk of nativeChunks()) {
+            if (context.abortSignal?.aborted) continue;
             const type = (chunk as { type?: string }).type;
             const payload = (chunk as { payload?: Record<string, unknown> }).payload ?? {};
             // Declared trust policy for model-supplied metadata: a tool NAME
@@ -1056,7 +1275,10 @@ export class MastraProductAgent implements ProductAgentPort {
             // normalized events (never forwarded as trusted metadata).
             const trustToolName = (value: unknown): string => {
               const raw = typeof value === 'string' ? value : '';
-              return this.#pinnedToolNames.has(raw) ? raw : UNTRUSTED_TOOL_METADATA_PLACEHOLDER;
+              return this.#pinnedToolNames.has(raw) ||
+                (skills && governedSkillToolNames.some(name => name === raw)) ||
+                (discovery && governedToolSearchTools.some(name => name === raw))
+                ? raw : UNTRUSTED_TOOL_METADATA_PLACEHOLDER;
             };
             const trustToolCallId = (value: unknown): string => {
               const raw = typeof value === 'string' ? value : '';
@@ -1181,15 +1403,28 @@ export class MastraProductAgent implements ProductAgentPort {
                 break;
               }
               case 'text-delta': {
+                if (nativeStreamDropped) break;
                 const delta = typeof payload.text === 'string' ? payload.text : '';
                 await emit({ kind: 'text.delta', delta });
                 completedText += delta;
                 break;
               }
+              case 'step-finish':
+                completedSteps += 1;
+                break;
               case 'finish': {
+                terminalSeen = true;
+                const finishStep = payload.stepResult as { reason?: unknown } | undefined;
+                // Mastra already owns the provider finish reason and conversation
+                // persistence. A provider limit is not a completed answer or a Stop.
+                if (status === 'completed' && finishStep?.reason === 'length') {
+                  status = 'failed';
+                  errorCode = 'VICT_AGENT_PROVIDER_OUTPUT_LIMIT';
+                }
                 const finishPayload = (
                   payload as {
                     output?: {
+                      steps?: readonly unknown[];
                       usage?: {
                         inputTokens?: unknown;
                         outputTokens?: unknown;
@@ -1200,6 +1435,12 @@ export class MastraProductAgent implements ProductAgentPort {
                 ).output;
                 const readCount = (value: unknown): number =>
                   typeof value === 'number' && Number.isFinite(value) ? value : 0;
+                // A natural final answer is allowed on the last permitted step.
+                // A final tool-call step at the configured bound still needs another model step.
+                stepLimitExceeded =
+                  profile.turnPolicy.schema !== 'vict.agent-turn-policy@2' &&
+                  finishStep?.reason === 'tool-calls' &&
+                  Math.max(completedSteps, finishPayload?.steps?.length ?? 0) >= profile.turnPolicy.maxSteps;
                 const inputTokens = readCount(finishPayload?.usage?.inputTokens);
                 const outputTokens = readCount(finishPayload?.usage?.outputTokens);
                 usage = {
@@ -1211,6 +1452,7 @@ export class MastraProductAgent implements ProductAgentPort {
                 break;
               }
               case 'error': {
+                nativeStreamDropped ||= !terminalSeen;
                 // Raw provider/Mastra error objects NEVER cross: stable code only.
                 status = 'failed';
                 errorCode = 'VICT_AGENT_TURN_FAILED';
@@ -1225,8 +1467,22 @@ export class MastraProductAgent implements ProductAgentPort {
           }
           if (status === 'completed' && context.abortSignal?.aborted === true) {
             status = 'cancelled';
+          } else if (status === 'completed' && !terminalSeen) {
+            nativeStreamDropped = true;
+            status = 'failed';
+            errorCode = 'VICT_AGENT_TURN_FAILED';
           }
         } catch {
+          if (context.abortSignal?.aborted) {
+            // The governor has stopped delivery. Let the public stream reach EOF
+            // without forwarding any later chunks so the provider can finish cleanup.
+            try {
+              for await (const _discard of outputStream) { /* never publish */ }
+            } catch { /* A terminal stream error cannot publish later chunks. */ }
+          } else {
+            // Preserve existing behavior for non-cancellation delivery errors.
+            await outputStream.cancel().catch(() => {});
+          }
           status = context.abortSignal?.aborted ? 'cancelled' : 'failed';
           errorCode = status === 'cancelled' ? undefined : 'VICT_AGENT_TURN_FAILED';
         }
@@ -1302,6 +1558,117 @@ export class MastraProductAgent implements ProductAgentPort {
           if (toolLimitExceeded || scope?.budgetDenied === true) {
             status = 'failed';
             errorCode = 'VICT_AGENT_TOOL_LIMIT_EXCEEDED';
+          } else if (stepLimitExceeded) {
+            status = 'failed';
+            errorCode = 'VICT_AGENT_STEP_LIMIT_EXCEEDED';
+          }
+        }
+
+        // Await the same authoritative store used by successful responses before
+        // exposing the cutoff receipt. No second transcript or completed milestone.
+        if (!guardedToolTurn && errorCode === 'VICT_AGENT_PROVIDER_OUTPUT_LIMIT' && completedText !== '') {
+          this.#knownThreads.add(request.threadId);
+          let settled = false;
+          try {
+            const expectedMessages = stream.messageList.getPersisted.response
+              .db().filter((message) => message.role === 'assistant');
+            await this.#memory.settled();
+            settled = expectedMessages.length > 0 && await this.#awaitDurableTurnPersistence(
+              request.threadId, memoryResource, expectedMessages, context.abortSignal,
+            );
+            if (settled) {
+              settled = false;
+              const domain = await this.#store.getStore('memory');
+              if (!domain) throw Error('VICT_MASTRA_MEMORY_DOMAIN_UNAVAILABLE');
+              const ids = expectedMessages
+                .filter((message) => message.content.parts.some((part) => part.type === 'text' && part.text !== ''))
+                .map((message) => message.id);
+              const owned = (message: MastraDBMessage) => ids.includes(message.id) &&
+                message.role === 'assistant' && message.threadId === request.threadId &&
+                message.resourceId === memoryResource;
+              const before = (await domain.listMessagesById({ messageIds: ids })).messages.filter(owned);
+              if (ids.length > 0 && before.length === new Set(ids).size) {
+                context.abortSignal?.throwIfAborted();
+                // Keep the exact persisted public content under the existing
+                // per-thread fence. No extra transcript row or provider dispatch.
+                await domain.updateMessages({ messages: before.map(({ id, content }) => ({
+                  id, content: { ...content, metadata: {
+                    ...content.metadata, victAssistantCompletion: 'provider-output-limit',
+                  } },
+                })) });
+                const after = (await domain.listMessagesById({ messageIds: ids })).messages.filter(owned);
+                settled = ids.every((id) => after.some((message) => message.id === id &&
+                  message.content.metadata?.victAssistantCompletion === 'provider-output-limit'));
+              }
+            }
+          } catch {
+            context.abortSignal?.throwIfAborted();
+          }
+          if (context.abortSignal?.aborted) {
+            status = 'cancelled';
+            errorCode = undefined;
+          } else if (!settled) {
+            errorCode = 'VICT_AGENT_TURN_PERSISTENCE_UNCONFIRMED';
+          } else {
+            await emit({ kind: 'memory.updated', threadId: request.threadId });
+          }
+        }
+
+        // Native Mastra does not save an unfinished first step after a stream
+        // drop. Save only text already authorised and delivered via VICT, to
+        // the same existing thread, after proving the current native input.
+        // Leave mixed/multi-step traces to native persistence, rather than
+        // duplicating their existing assistant rows or tool interactions.
+        if (!guardedToolTurn && nativeStreamDropped && status === 'failed' &&
+            errorCode === 'VICT_AGENT_TURN_FAILED' && completedText !== '' &&
+            pendingToolCalls.size === 0 &&
+            removeWorkingMemoryTags(completedText) === completedText &&
+            !context.abortSignal?.aborted) {
+          try {
+            this.#knownThreads.add(request.threadId);
+            const transcript = stream.messageList.getPersisted;
+            const input = transcript.input.db().filter((message) => message.role === 'user');
+            const observed = transcript.response.db();
+            await this.#memory.settled();
+            const domain = await this.#store.getStore('memory');
+            if (domain && input.length === 1 && observed.length <= 1 &&
+                await this.#awaitDurableTurnPersistence(request.threadId, memoryResource, input, context.abortSignal)) {
+              context.abortSignal?.throwIfAborted();
+              const id = observed[0]?.id ?? ('vict-dropped-' + createHash('sha256')
+                .update(JSON.stringify([memoryResource, request.threadId, request.turnId])).digest('hex'));
+              const before = (await domain.listMessagesById({ messageIds: [id] })).messages;
+              const scoped = (message: MastraDBMessage) => message.id === id &&
+                message.threadId === request.threadId && message.resourceId === memoryResource && message.role === 'assistant';
+              const complete = (message: MastraDBMessage) => scoped(message) &&
+                message.content.parts.length === 1 && message.content.parts[0]?.type === 'text' &&
+                message.content.parts[0].text === completedText &&
+                message.content.metadata?.victAssistantCompletion === 'provider-stream-dropped';
+              // Some Mastra versions commit a text + error row when the provider disconnects.
+              // Update only that same turn's witnessed row, never a mismatched or mixed tool row.
+              const matchingErrorRow = (message: MastraDBMessage) => scoped(message) &&
+                message.content.parts.some(part => part.type === 'error') &&
+                message.content.parts.every(part => part.type === 'text' || part.type === 'error') &&
+                message.content.parts.map(part => part.type === 'text' ? part.text : '').join('') === completedText;
+              const nativeRow = observed[0] && matchingErrorRow(observed[0]) && before.length === 1 &&
+                before[0] && matchingErrorRow(before[0]) ? before[0] : undefined;
+              if (nativeRow || (!observed.length && before.length === 0)) {
+                context.abortSignal?.throwIfAborted();
+                await domain.saveMessages({ messages: [{
+                  id, threadId: request.threadId, resourceId: memoryResource, role: 'assistant',
+                  createdAt: nativeRow?.createdAt ?? new Date(Math.max(Date.now(), input[0]!.createdAt.getTime() + 1)),
+                  content: { format: 2, parts: [{ type: 'text', text: completedText }],
+                    metadata: { ...nativeRow?.content.metadata, victAssistantCompletion: 'provider-stream-dropped' } },
+                }] });
+              }
+              if ((await domain.listMessagesById({ messageIds: [id] })).messages.some(complete)) {
+                context.abortSignal?.throwIfAborted();
+                await emit({ kind: 'memory.updated', threadId: request.threadId });
+                errorCode = 'VICT_AGENT_PROVIDER_STREAM_DROPPED';
+              }
+            }
+          } catch {
+            context.abortSignal?.throwIfAborted();
+            // Do not claim the partial was saved without a readback witness.
           }
         }
 
@@ -1328,13 +1695,33 @@ export class MastraProductAgent implements ProductAgentPort {
                 ? transcript.input.db().filter((message) => message.role === 'user')
                 : assistant;
             await this.#memory.settled();
+            if (guardedToolTurn) {
+              await appendSettledGuardedToolTurn({
+                threadId: request.threadId,
+                resourceId: memoryResource,
+                users: transcript.input.db().filter((message) => message.role === 'user'),
+                assistants: assistant,
+                memory: await this.#store.getStore('memory'),
+                signal: context.abortSignal,
+              });
+            }
             settled = await this.#awaitDurableTurnPersistence(
               request.threadId,
               memoryResource,
               expectedMessages,
               context.abortSignal,
             );
+            const shared = this.#sharedConversation;
+            if (settled && shared) {
+              const input = transcript.input.db().filter((message) => message.role === 'user');
+              settled = input.length === 1 && await this.#stampSharedConversationRows(
+                request, memoryResource, shared.participantId, [...input, ...assistant], context.abortSignal,
+              );
+            }
           } catch {
+            // A content read can succeed before provenance commit or readback fails.
+            // The earlier true persistence witness must not survive that failure.
+            settled = false;
             context.abortSignal?.throwIfAborted();
           }
           if (!settled) {
@@ -1391,6 +1778,10 @@ export class MastraProductAgent implements ProductAgentPort {
       return await turnFailure('VICT_AGENT_TURN_PERSISTENCE_UNCONFIRMED');
     } finally {
       try {
+        this.#turnScope.getStore()?.workingMemory?.close();
+        fileContext?.close();
+        discovery?.close();
+        await skills?.close().catch(() => this.#logger.error('skill-scope-close-failed'));
         await threadHandle.release();
       } catch {
         this.#logger.error('thread-release-failed');
@@ -1407,6 +1798,46 @@ export class MastraProductAgent implements ProductAgentPort {
    *   binding, so a thread already associated with actor A is never usable
    *   by actor B across close/reopen either.
    */
+  async #stampSharedConversationRows(
+    request: AgentTurnRequest, resourceId: string, participantId: string,
+    expected: readonly MastraDBMessage[], signal: AbortSignal | undefined,
+  ): Promise<boolean> {
+    const domain = await this.#store.getStore('memory');
+    if (!domain) return false;
+    const roles = new Map(expected.map(({ id, role }) => [id, role]));
+    if (roles.size !== expected.length) return false;
+    const ids = [...roles.keys()];
+    const owned = (message: MastraDBMessage) => message.threadId === request.threadId &&
+      message.resourceId === resourceId && message.role === roles.get(message.id);
+    const rows = (await domain.listMessagesById({ messageIds: ids })).messages.filter(owned);
+    if (rows.length !== ids.length) return false;
+    signal?.throwIfAborted();
+    const metadata = Object.freeze({ turnId: request.turnId, participantId,
+      activationVersion: this.#activation.activationVersion,
+      agentProfileVersion: this.#activation.agentProfileVersion,
+    });
+    const guarded = guardedBranchLifecycle(this.#store);
+    if (guarded) {
+      const stampRows: { messageId: string; role: 'user' | 'assistant' }[] = [];
+      for (const { id, role } of rows) {
+        if (role !== 'user' && role !== 'assistant') return false;
+        stampRows.push({ messageId: id, role });
+      }
+      await guarded.stampTurn({ threadId: request.threadId, resourceId, stamp: metadata, rows: stampRows });
+    } else {
+      await domain.updateMessages({ messages: rows.map(({ id, content }) => ({
+        id, content: { ...content, metadata: { ...content.metadata, victSharedConversation: metadata } },
+      })) });
+    }
+    const confirmed = (await domain.listMessagesById({ messageIds: ids })).messages.filter(owned);
+    return confirmed.length === ids.length && confirmed.every((message) => {
+      const value = message.content.metadata?.victSharedConversation as Record<string, unknown> | undefined;
+      return value?.turnId === request.turnId && value.participantId === participantId &&
+        value.activationVersion === metadata.activationVersion &&
+        value.agentProfileVersion === metadata.agentProfileVersion;
+    });
+  }
+
   async #ensureThread(threadId: string, resourceId: string): Promise<string> {
     const cachedOwner = this.#threadOwners.get(threadId);
     if (cachedOwner !== undefined) {
@@ -1416,7 +1847,7 @@ export class MastraProductAgent implements ProductAgentPort {
           'The thread is already associated with a different actor; cross-actor thread use is refused.',
         );
       }
-      return threadId;
+      if (!isGuardedBranchStore(this.#store)) return threadId;
     }
     const domain = await this.#store.getStore('memory');
     if (domain === undefined) {
@@ -1438,6 +1869,8 @@ export class MastraProductAgent implements ProductAgentPort {
       this.#threadOwners.set(threadId, resourceId);
       return threadId;
     }
+    if (cachedOwner !== undefined && isGuardedBranchStore(this.#store))
+      throw new VictMastraAdapterError('VICT_AGENT_THREAD_FENCED','The previously admitted guarded thread is unavailable.');
     await this.#memory.createThread({
       threadId,
       resourceId,

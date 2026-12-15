@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { flushSync, mount, unmount } from 'svelte';
 import { describe, expect, it } from 'vitest';
 import postcss from 'postcss';
-import { authoringDigest, compileUiDocument, defaultSemanticElementCatalog, type UiDocument } from '@victframework/ui';
+import { authoringDigest, compileUiDocument, defaultSemanticElementCatalog, type UiDocument, type UiValue } from '@victframework/ui';
 import { rheaNativePatterns } from '../src/rhea.js';
 import { catalogDescriptors } from '../src/catalog/components/catalog.js';
 import DocumentHost from '../src/document/DocumentHost.svelte';
@@ -37,7 +37,7 @@ describe('Rhea canonical native compositions', () => {
       const diagnostics: unknown[] = [];
       const instance = mount(DocumentHost, {target, props: {plan: result.plan, localState: doc.localState,
         dispatch: async () => undefined, navigate: () => undefined,
-        onRenderDiagnostic: diagnostic => diagnostics.push(diagnostic)}});
+        onRenderDiagnostic: (diagnostic: { code: string }) => diagnostics.push(diagnostic)}});
       try {
         flushSync();
         expect(target.querySelector('.vict-rhea')).not.toBeNull();
@@ -62,7 +62,7 @@ describe('Rhea canonical native compositions', () => {
       const changes: [string, unknown][] = [];
       const instance = mount(DocumentHost, {target, props: {plan: result.plan, localState: doc.localState,
         dispatch: async () => { throw new Error('Native local field must not dispatch an effect.'); }, navigate: () => undefined,
-        onStateChange: (key, value) => changes.push([key, value])}});
+        onStateChange: (key: string, value: UiValue) => changes.push([key, value])}});
       try {
         flushSync();
         const control = target.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input, textarea, select')!;

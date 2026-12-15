@@ -16,7 +16,7 @@
 
   let { messages, busy = false, onSend, onStop, emptyMessage = 'How can I help?',
     inputLabel = 'Message', inputPlaceholder = 'Write a message…', footer,
-    title, description, onReset, composer, presentation,
+    title, description, onReset, composer, presentation, userMessage, feedTail, activityRenderer,
   }: {
     messages: readonly ConversationMessage[];
     busy?: boolean;
@@ -26,6 +26,9 @@
     inputLabel?: string;
     inputPlaceholder?: string;
     footer?: Snippet;
+    feedTail?: Snippet;
+    userMessage?: {isEditing(id:string):boolean;editor:Snippet<[ConversationMessage]>;actions:Snippet<[ConversationMessage]>};
+    activityRenderer?: {accept:(activity:import("./adapters.js").ConversationActivity)=>boolean;render?:Snippet<[import("./adapters.js").ConversationActivity]>};
     /** Optional app-authored controlled composer; transport stays with its host. */
     composer?: Snippet;
     /** Optional canonical parts and popup scope for authored transcripts. */
@@ -90,7 +93,7 @@
         {#if event.kind === 'text'}
           <div {...presentation?.target('message-text')} class={`vict-ai-markdown ${presentation?.target('message-text').class ?? ''}`}><Markdown content={event.text}/></div>
         {:else if event.kind === 'activity'}
-          <div {...presentation?.target('activity')}><ConversationToolCall activity={event.activity}/></div>
+          <div {...presentation?.target('activity')}>{#if activityRenderer?.render&&activityRenderer.accept(event.activity)}{@render activityRenderer.render(event.activity)}{:else}<ConversationToolCall activity={event.activity}/>{/if}</div>
         {:else}
           <p {...presentation?.target('event-summary')} class={`vict-ai-event-summary ${presentation?.target('event-summary').class ?? ''}`}>{event.text}</p>
         {/if}
@@ -126,7 +129,9 @@
                 <Message.Content {...presentation?.target('message-content')} class={`gap-2 ${presentation?.target('message-content').class ?? ''}`}>
                   <span class="vict-ai-sr">{message.author ?? (message.role === 'user' ? 'You' : 'Assistant')}</span>
                   {#if message.role === 'user'}
+                    {#if userMessage?.isEditing(message.id)}{@render userMessage.editor(message)}{:else}
                     <Bubble.Root align="end" variant="muted"><Bubble.Content><span {...presentation?.target('message-text')} class={`vict-ai-user-text ${presentation?.target('message-text').class ?? ''}`}>{message.text}</span></Bubble.Content></Bubble.Root>
+                      {/if}
                   {:else}
                     {#if message.events}
                       {#if message.hostTurn}
@@ -164,18 +169,20 @@
                     <div {...presentation?.target('message-text')} class={`vict-ai-markdown ${presentation?.target('message-text').class ?? ''}`}><Markdown content={message.text}/></div>
                     {/if}
                   {/if}
-                  {#if message.text && !(busy && message === messages.at(-1))}
+                  {#if message.text && !(busy && message === messages.at(-1)) && !(message.role==='user' && userMessage?.isEditing(message.id))}
                     <Message.Footer class={message.role === 'user' ? undefined : 'px-0'}>
                       <MessageAction {presentation} part="copy" label="Copy message" hint={copiedMessageId === message.id ? 'Copied' : 'Copy message'}
                         action="copy" copied={copiedMessageId === message.id} onclick={() => void copy(message)}>
                         {#if copiedMessageId === message.id}<CheckIcon aria-hidden="true"/>{:else}<CopyIcon aria-hidden="true"/>{/if}
                       </MessageAction>
+                      {#if message.role==='user' && userMessage}{@render userMessage.actions(message)}{/if}
                     </Message.Footer>
                   {/if}
                 </Message.Content>
               </Message.Root>
             </MessageScroller.Item>
           {/each}
+          {#if feedTail}{@render feedTail()}{/if}
         </MessageScroller.Content>
       </MessageScroller.Viewport>
       <MessageScroller.Button aria-label="Scroll to latest message" />

@@ -176,6 +176,8 @@ function statusForError(code: string | undefined): number {
     case 'VICT_AUTH_TOKEN_MISSING':
     case 'VICT_AUTH_TOKEN_UNKNOWN':
       return 401;
+    case 'VICT_TURN_ADMISSION_DENIED':
+    case 'VICT_TURN_TOOL_DENIED':
     case 'VICT_ACTOR_SCOPE_DENIED':
       return 403;
     case 'VICT_COMMAND_UNKNOWN':
@@ -192,6 +194,8 @@ function statusForError(code: string | undefined): number {
     case 'VICT_STREAM_ACTOR_MISMATCH':
     case 'VICT_TURN_ACTOR_MISMATCH':
       return 404;
+    case 'VICT_TURN_INPUT_TOO_LARGE':
+      return 413;
     case 'VICT_COMMAND_FIELD_INVALID':
     case 'VICT_COMMAND_PAYLOAD_INVALID':
     case 'VICT_COMMAND_IDEMPOTENCY_KEY_INVALID':
@@ -244,6 +248,8 @@ function statusForError(code: string | undefined): number {
     case 'VICT_CONTROL_APPROVAL_EXPIRED':
     case 'VICT_APPROVAL_SELF_DENIED':
     case 'VICT_APPROVAL_EXPIRED':
+    case 'VICT_TURN_ADMISSION_STALE':
+    case 'VICT_TURN_ADMISSION_UNAVAILABLE':
     case 'VICT_TURN_EXECUTOR_UNAVAILABLE':
     case 'VICT_APPDATA_UNAVAILABLE':
     case 'VICT_RUN_STORE_UNAVAILABLE':

@@ -1,5 +1,6 @@
 import {afterEach,describe,expect,it} from 'vitest';
 import {mount,unmount,flushSync} from 'svelte';
+import type { UiValue } from '@victframework/ui';
 import Harness from './OwnedTooltipHarness.svelte';
 import {createOwnedTooltipBehavior} from '../src/owned-tooltip.js';
 import CatalogTooltip from '../src/catalog/components/B5Tooltip.svelte';
@@ -62,7 +63,7 @@ describe('shared application-owned tooltip',()=>{
 
   it('preserves the standalone catalog document-scoped path and its controlled output',async()=>{
     const root=document.createElement('div');document.body.append(root);const outputs:unknown[]=[];
-    mounts.push(mount(CatalogTooltip,{target:root,props:{nodeId:'document-tooltip',occurrenceKey:'document-tooltip',props:{label:'Document help',title:'Document-scoped text',open:true},io:{emit:(...args)=>outputs.push(args)}}}));await settle();
+    mounts.push(mount(CatalogTooltip,{target:root,props:{nodeId:'document-tooltip',occurrenceKey:'document-tooltip',props:{label:'Document help',title:'Document-scoped text',open:true},io:{emit:(...args: [string, UiValue?])=>outputs.push(args)}}}));await settle();
     expect(root.querySelector('button')?.textContent).toBe('Document help');expect(document.querySelector('[role="tooltip"]')?.textContent).toContain('Document-scoped text');expect(document.querySelector('[data-owned-tooltip-content]')).toBeNull();
     const trigger=root.querySelector('button')!;trigger.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));await settle();expect(outputs).toContainEqual(['openChange',false]);
   });

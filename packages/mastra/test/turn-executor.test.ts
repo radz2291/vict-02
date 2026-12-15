@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +19,12 @@ import {
   createDedicatedMastraStore,
   MastraThreadCoordinator,
 } from '../src/index.js';
-import { composeMastraTurnExecutor } from '../src/turn-executor.js';
+import { AgentTurnService } from '@victframework/control';
+import {
+  composeMastraTurnExecutor,
+  prepareMastraTurnExecutor,
+  type MastraTurnExecutorDeps,
+} from '../src/turn-executor.js';
 
 /**
  * Stage 06B — governed end-to-end execution: a REAL pinned Mastra agent,
@@ -85,6 +90,7 @@ interface Composition {
   turnService: ReturnType<typeof composeMastraTurnExecutor>['turnService'];
   capability: CapabilityDefinition;
   invokeLog: unknown[];
+  liveEvents: Parameters<AgentStreamHub['publish']>[0][];
   close(): Promise<void>;
 }
 
@@ -95,13 +101,17 @@ type OfflineScript = NonNullable<OfflineOptions['script']>;
 async function compose(
   script: OfflineScript,
   failCancelledPublication = false,
+  usePreparedExecutor = false,
+  mismatchedGrant = false,
+  discovery?: {allowsHelper:(name:string)=>boolean;allowsCapability:()=>boolean;observe?:(call:unknown)=>void;},
 ): Promise<Composition> {
   const dir = tempDir('vict-turn-executor-');
   const dedicated = await createDedicatedMastraStore({ dataDir: dir, retention: TEST_RETENTION });
   const capability: CapabilityDefinition = {
     id: 'cap.notes.write',
     revision: '3',
-    effect: 'write',
+    effect: discovery ? 'read' : 'write',
+    description: 'Read the camera notes for a fictional scene.',
     input: contract(
       'cap.notes.write.input',
       (value) => typeof value === 'object' && value !== null,
@@ -194,11 +204,17 @@ async function compose(
       }
     : originalLedger;
   const hub = new AgentStreamHub({ ledger, clock: () => Date.now() });
+  const liveEvents: Composition['liveEvents'] = [];
+  const publish = hub.publish.bind(hub);
+  vi.spyOn(hub, 'publish').mockImplementation(async (event) => {
+    liveEvents.push(event);
+    return publish(event);
+  });
   const invokeLog: unknown[] = [];
   const turnServiceRef: { current: Composition['turnService'] | undefined } = {
     current: undefined,
   };
-  const composition = composeMastraTurnExecutor({
+  const deps: MastraTurnExecutorDeps = {
     stores,
     activation,
     hub,
@@ -214,7 +230,20 @@ async function compose(
     agentConfig: {
       store: dedicated.store,
       threadCoordinator: new MastraThreadCoordinator(),
-      modelFactory: () => createDeterministicOfflineModel({ script }),
+      modelFactory: () => {
+        const model=createDeterministicOfflineModel({script});
+        const run=model.doStream.bind(model);
+        return discovery?{...model,doStream(options:Parameters<typeof run>[0]){
+          discovery.observe?.(options);
+          return run(options);
+        }}:model;
+      },
+      ...(discovery?{governedToolSearch:{
+        workspaceId:'fictional-workspace',
+        candidates:[{id:capability.id,revision:capability.revision}],
+        admit:scope=>({scope,stillCurrent:()=>true,allowsHelper:discovery.allowsHelper,
+          allowsCapability:discovery.allowsCapability}),
+      }}:{}),
     },
     capabilityBridge: {
       resolveCapability: (id, revision) =>
@@ -251,7 +280,43 @@ async function compose(
       pollIntervalMs: 5,
       approvalExpiryMs: 30_000,
     },
-  });
+  };
+  const composition = (() => {
+    if (!usePreparedExecutor) return composeMastraTurnExecutor(deps);
+    const prepared = prepareMastraTurnExecutor({ ...deps, allowedTools: [] });
+    expect(prepared.capabilityTools).toEqual({});
+    expect(Object.isFrozen(prepared.executor)).toBe(true);
+    expect(prepared.executor.agentProfileVersion).toBe(activation.agentProfileVersion);
+    expect(prepared.executor.activationVersion).toBe(activation.activationVersion);
+    return {
+      ...prepared,
+      turnService: new AgentTurnService({
+        stores,
+        resolveAdmission: () => ({
+          executor: prepared.executor,
+          binding: {
+            schema: 'vict.agent-turn-admission@1',
+            applicationId: 'test-application',
+            applicationReleaseVersion: 'test-release',
+            releaseSelectionRevision: 1,
+            selectionId: 'test-selection',
+            settingsRevision: 'test-settings',
+            policyRevision: 'test-policy',
+            agentProfileVersion: activation.agentProfileVersion,
+            activationVersion: activation.activationVersion,
+            providerConnectionId: 'test-connection',
+            providerId: 'fixture',
+            modelId: 'fixture-a',
+            behaviorMode: 'test-mode',
+            allowedTools: mismatchedGrant
+              ? [{ capabilityId: capability.id, capabilityRevision: capability.revision }]
+              : [],
+          },
+        }),
+        ...(deps.ids === undefined ? {} : { ids: deps.ids }),
+      }),
+    };
+  })();
   turnServiceRef.current = composition.turnService;
   return {
     stores,
@@ -260,6 +325,7 @@ async function compose(
     turnService: composition.turnService,
     capability,
     invokeLog,
+    liveEvents,
     close: async () => {
       await composition.productAgent.flush();
       await dedicated.close();
@@ -271,6 +337,61 @@ describe('governed agent-turn execution (real pinned Mastra, offline)', () => {
   // The real pinned Mastra pipeline (dedicated store, memory settle,
   // streaming, approval waits) needs more than the default test timeout.
   const LONG = 120_000;
+  it(
+    'a separately prepared exact executor runs a resolved turn through the host-owned service and original stream',
+    { timeout: LONG },
+    async () => {
+      const composition = await compose(
+        { 'Hello Tori': { kind: 'text', text: 'Prepared executor is running.' } },
+        false,
+        true,
+      );
+      try {
+        const started = await composition.turnService.startTurn(composition.requester, {
+          threadId: 'vict-conv-prepared-executor',
+          input: 'Hello Tori',
+          idempotencyKey: 'prepared-executor',
+        });
+        const outcome = await started.outcomePromise;
+        expect(outcome.status).toBe('completed');
+        expect(
+          composition.liveEvents
+            .filter((event) => event.kind === 'text.delta')
+            .map((event) => event.delta)
+            .join(''),
+        ).toContain('Prepared executor is running.');
+        const events = await composition.stores.streamLedger.listEventsFrom(
+          started.turn.streamId,
+          0,
+        );
+        expect(events.filter((event) => event.kind === 'response.completed')).toHaveLength(1);
+      } finally {
+        await composition.close();
+      }
+    },
+  );
+
+  it(
+    'refuses a mismatched resolved tool grant before any model event',
+    { timeout: LONG },
+    async () => {
+      const composition = await compose({}, false, true, true);
+      try {
+        const started = await composition.turnService.startTurn(composition.requester, {
+          threadId: 'vict-conv-denied-executor',
+          input: 'No dispatch.',
+          idempotencyKey: 'prepared-denied',
+        });
+        const outcome = await started.outcomePromise;
+        expect(outcome.status).toBe('failed');
+        expect(outcome.errorCode).toBe('VICT_MASTRA_TOOL_GRANT_INVALID');
+        expect(composition.liveEvents).toEqual([]);
+      } finally {
+        await composition.close();
+      }
+    },
+  );
+
   it(
     'a protected tool call suspends durably, the approval commits before the effect, and the turn completes',
     { timeout: LONG },
@@ -447,3 +568,59 @@ it('reports a cancellation publication failure rather than hiding an unrecorded 
     await composition.close();
   }
 }, 120000);
+
+
+it('searches, explicitly loads and invokes the exact existing VICT read bridge through native discovery',async()=>{
+  const visible:string[][]=[];
+  const composition=await compose({
+    'choose a read tool':{kind:'tool-chain',thenText:'Fictional scene reviewed.',calls:[
+      {toolName:'search_tools',args:{query:'camera scene notes'}},
+      {toolName:'load_tool',args:{toolName:'cap_notes_write'}},
+      {toolName:'cap_notes_write',args:{text:'fixture'}},
+    ]},
+  },false,false,false,{allowsHelper:()=>true,allowsCapability:()=>true,observe:call=>{
+    visible.push(((call as {tools?:readonly {name:string}[]}).tools??[]).map(t=>t.name));
+  }});
+  try{
+    const start=await composition.turnService.startTurn(composition.requester,{
+      threadId:'fictional-scene-thread',input:'choose a read tool',
+    });
+    expect((await start.outcomePromise).status).toBe('completed');
+    expect(composition.invokeLog).toEqual([{text:'fixture'}]);
+    expect(visible[0]).toEqual(expect.arrayContaining(['search_tools','load_tool']));
+    expect(visible[0]).not.toContain('cap_notes_write');
+    expect(visible[1]).not.toContain('cap_notes_write');
+    expect(visible[2]).toContain('cap_notes_write');
+    expect(visible.flat()).not.toContain('cap.notes.write');
+  }finally{await composition.close();}
+},30000);
+
+it('keeps parked candidates unavailable without both helpers and refuses a cached capability after revoke',async()=>{
+  const script:OfflineScript={
+    'choose a read tool':{kind:'tool-chain',thenText:'No private result.',calls:[
+      {toolName:'search_tools',args:{query:'camera scene notes'}},
+      {toolName:'load_tool',args:{toolName:'cap_notes_write'}},
+      {toolName:'cap_notes_write',args:{text:'fixture'}},
+    ]},
+    'plain reply':{kind:'text',text:'Fictional plain reply.'},
+  };
+  const visible:string[][]=[];
+  let callCount=0,granted=true;
+  let c=await compose(script,false,false,false,{allowsHelper:name=>name!=='load_tool',allowsCapability:()=>true,observe:call=>{
+    visible.push(((call as {tools?:readonly {name:string}[]}).tools??[]).map(t=>t.name));
+  }});
+  try{
+    const started=await c.turnService.startTurn(c.requester,{threadId:'fictional-no-helpers',input:'plain reply'});
+    expect((await started.outcomePromise).status).toBe('completed');
+    expect(visible.flat()).toEqual([]);
+  }finally{await c.close();}
+  c=await compose(script,false,false,false,{allowsHelper:()=>true,allowsCapability:()=>granted,observe:()=>{
+    callCount++;if(callCount===3)granted=false;
+  }});
+  try{
+    const started=await c.turnService.startTurn(c.requester,{threadId:'fictional-revoke',input:'choose a read tool'});
+    await started.outcomePromise;
+    expect(callCount).toBeGreaterThanOrEqual(3);
+    expect(c.invokeLog).toEqual([]);
+  }finally{await c.close();}
+},30000);

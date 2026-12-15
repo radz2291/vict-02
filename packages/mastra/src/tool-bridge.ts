@@ -928,6 +928,13 @@ export function buildCapabilityTools(
  * envelope resolution — a live registry lookup is never consulted at
  * request time.
  */
+const discoveryReadTools=new WeakMap<object,Readonly<{id:string;revision:string}>>();
+export function isGovernedDiscoveryReadTool(tool:unknown,id:string,revision:string):boolean{
+  if(!tool||typeof tool!=='object')return false;
+  const exact=discoveryReadTools.get(tool);
+  return exact?.id===id&&exact.revision===revision;
+}
+
 export function bridgeCapabilityToolToMastra(
   activation: AgentProfileActivation,
   definition: CapabilityDefinition<unknown, unknown>,
@@ -1303,6 +1310,7 @@ export function bridgeCapabilityToolToMastra(
     });
   }
   markNativeRecallBridge(tool as object,definition);
+  if(effect==='read'&&tool&&typeof tool==='object')discoveryReadTools.set(tool,Object.freeze({id:capabilityId,revision:capabilityRevision}));
   return tool;
 }
 

@@ -152,6 +152,7 @@ type ComposeOptions = Parameters<typeof createDeterministicOfflineModel>[0] & {
   ) => { readonly ok: true } | { readonly ok: false; readonly code: string };
   readonly dir?: string;
   readonly cancellationOnly?: boolean;
+  readonly modelFactory?: Parameters<typeof MastraProductAgent.create>[1]["modelFactory"];
   readonly coordinator?: MastraThreadCoordinator;
 };
 async function compose(options?: ComposeOptions): Promise<Composition> {
@@ -201,7 +202,7 @@ async function compose(options?: ComposeOptions): Promise<Composition> {
   const agent = MastraProductAgent.create(activation, {
     store: dedicated.store,
     threadCoordinator: options?.coordinator ?? new MastraThreadCoordinator(),
-    modelFactory: () => model,
+    modelFactory: options?.modelFactory ?? (() => model),
   });
   return {
     agent,
@@ -267,6 +268,162 @@ describe('Mastra adapter end-to-end (real pinned Mastra Agent, offline)', () => 
       );
     } finally {
       await close();
+    }
+  });
+
+  it('keeps a native provider-cutoff witness in paginated history without reporting completion or Stop', async () => {
+    const dir = tempDir('vict-mastra-cutoff-');
+    const partial = 'Partial café.  Exact second fragment.';
+    const scripted = createDeterministicOfflineModel({
+      script: { cutoff: {kind:'text', text: partial} },
+    });
+    const first = await compose({ dir, modelFactory: () => ({
+      ...scripted,
+      async doStream(options: Parameters<typeof scripted.doStream>[0]) {
+        const result = await scripted.doStream(options);
+        return {
+          ...result,
+          stream: result.stream.pipeThrough(new TransformStream({
+            transform(part, out) {
+              out.enqueue(part.type === 'finish' ? {...part, finishReason:'length'} : part);
+            },
+          })),
+        };
+      },
+    }) });
+    try {
+      const outcome = await first.agent.runTurn(
+        { turnId: 'turn-cutoff', threadId: 'vict-conv-conv-cutoff', actorId: 'actor-1', input: 'cutoff' },
+        { activation: first.activation },
+      );
+      expect(outcome.status).toBe('failed');
+      expect(outcome.errorCode).toBe('VICT_AGENT_PROVIDER_OUTPUT_LIMIT');
+      const kinds = outcome.events.map((event) => event.kind);
+      expect(outcome.events.flatMap((event) => event.kind === 'text.delta' ? [event.delta] : []).join('')).toBe(partial);
+      expect(kinds.at(-1)).toBe('response.failed');
+      expect(kinds).toContain('memory.updated');
+      expect(kinds).not.toContain('content.completed');
+      expect(kinds).not.toContain('response.cancelled');
+    } finally {
+      await first.close();
+    }
+    const reopened = await createDedicatedMastraStore({ dataDir: dir, retention: TEST_RETENTION });
+    try {
+      const domain = await reopened.store.getStore('memory');
+      const threadId = 'vict-conv-conv-cutoff';
+      const pageA = await domain!.listMessages({threadId, perPage:1, page:0});
+      const pageB = await domain!.listMessages({threadId, perPage:1, page:1});
+      const messages = [...pageA.messages, ...pageB.messages];
+      expect(messages.map(message=>message.role).sort()).toEqual(['assistant','user']);
+      const assistant = messages.find((message) => message.role === 'assistant');
+      expect(assistant?.content.metadata?.victAssistantCompletion).toBe('provider-output-limit');
+      expect(assistant?.content.parts.flatMap((part) => part.type === 'text' ? [part.text] : []).join('')).toBe(partial);
+      const exportWith = (includeCompletionState?: boolean) =>
+        new MastraConversationExportPort({
+          store: reopened.store, actorId: 'actor-1',
+          ...(includeCompletionState === true ? { includeCompletionState } : {}),
+        }).exportConversationThread('conv-cutoff');
+      const exported = await exportWith(true);
+      expect(exported?.messages.find((message) => message.role === 'assistant')).toMatchObject({
+        text: partial, completion: 'provider-output-limit',
+      });
+      expect((await exportWith())?.messages.find((message) => message.role === 'assistant')).not.toHaveProperty('completion');
+      expect(scripted.invocationCount()).toBe(1);
+    } finally {
+      await reopened.close();
+    }
+  });
+
+  for (const ownerStop of [false, true]) it(ownerStop
+    ? 'does not create a dropped-stream recovery row after explicit owner Stop'
+    : 'recovers only already-delivered text after an abrupt provider stream drop', async () => {
+    const dir = tempDir('vict-mastra-drop-');
+    const partial = 'Partial café.  Exact second fragment.';
+    let markVisible!: () => void;
+    const visible = new Promise<void>(resolve => { markVisible = resolve; });
+    let seen = '';
+    const controller = new AbortController();
+    const scripted = createDeterministicOfflineModel({
+      script: { cutoff: {kind:'text', text: partial} },
+    });
+    const first = await compose({ dir, modelFactory: () => ({
+      ...scripted,
+      async doStream(options: Parameters<typeof scripted.doStream>[0]) {
+        const result = await scripted.doStream(options);
+        return {
+          ...result,
+          stream: result.stream.pipeThrough(new TransformStream({
+            async transform(part, out) {
+              if (part.type === 'finish') {
+                await Promise.race([visible, new Promise(resolve => setTimeout(resolve, 3_000))]);
+                out.error(new Error('Synthetic abrupt provider disconnect'));
+              } else out.enqueue(part);
+            },
+          })),
+        };
+      },
+    }) });
+    try {
+      const outcome = await first.agent.runTurn(
+        { turnId: 'turn-cutoff', threadId: 'vict-conv-conv-cutoff', actorId: 'actor-1', input: 'cutoff' },
+        { activation: first.activation, abortSignal: controller.signal, onEvent(event) {
+          if (event.kind === 'text.delta') {
+            seen += event.delta;
+            if (seen === partial) {
+              if (ownerStop) controller.abort();
+              markVisible();
+            }
+          }
+        } },
+      );
+      if (ownerStop) {
+        expect(outcome.status).toBe('cancelled');
+        expect(outcome.events.at(-1)?.kind).toBe('response.cancelled');
+      } else {
+        expect(outcome.status).toBe('failed');
+        expect(outcome.errorCode).toBe('VICT_AGENT_PROVIDER_STREAM_DROPPED');
+        const kinds = outcome.events.map((event) => event.kind);
+        expect(outcome.events.flatMap((event) => event.kind === 'text.delta' ? [event.delta] : []).join('')).toBe(partial);
+        expect(kinds.at(-1)).toBe('response.failed');
+        expect(kinds).toContain('memory.updated');
+        expect(kinds).not.toContain('content.completed');
+        expect(kinds).not.toContain('response.cancelled');
+      }
+    } finally {
+      await first.close();
+    }
+    const reopened = await createDedicatedMastraStore({ dataDir: dir, retention: TEST_RETENTION });
+    try {
+      const domain = await reopened.store.getStore('memory');
+      const threadId = 'vict-conv-conv-cutoff';
+      const pageA = await domain!.listMessages({threadId, perPage:1, page:0});
+      const pageB = await domain!.listMessages({threadId, perPage:1, page:1});
+      const messages = [...pageA.messages, ...pageB.messages];
+      if (ownerStop) {
+        // Mastra may keep a native row at its own Stop boundary; never
+        // append a recovery row or mislabel it as provider interruption.
+        expect(messages.some(message => message.id.startsWith('vict-dropped-') ||
+          message.content.metadata?.victAssistantCompletion === 'provider-stream-dropped')).toBe(false);
+        expect(scripted.invocationCount()).toBe(1);
+        return;
+      }
+      expect(messages.map(message=>message.role).sort()).toEqual(['assistant','user']);
+      const assistant = messages.find((message) => message.role === 'assistant');
+      expect(assistant?.content.metadata?.victAssistantCompletion).toBe('provider-stream-dropped');
+      expect(assistant?.content.parts.flatMap((part) => part.type === 'text' ? [part.text] : []).join('')).toBe(partial);
+      const exportWith = (includeCompletionState?: boolean) =>
+        new MastraConversationExportPort({
+          store: reopened.store, actorId: 'actor-1',
+          ...(includeCompletionState === true ? { includeCompletionState } : {}),
+        }).exportConversationThread('conv-cutoff');
+      const exported = await exportWith(true);
+      expect(exported?.messages.find((message) => message.role === 'assistant')).toMatchObject({
+        text: partial, completion: 'provider-stream-dropped',
+      });
+      expect((await exportWith())?.messages.find((message) => message.role === 'assistant')).not.toHaveProperty('completion');
+      expect(scripted.invocationCount()).toBe(1);
+    } finally {
+      await reopened.close();
     }
   });
 

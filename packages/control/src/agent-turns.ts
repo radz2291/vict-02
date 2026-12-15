@@ -1,10 +1,12 @@
 import type {
   AgentControlStores,
+  AgentTurnAdmissionBinding,
   AgentTurnRecord,
   EffectApprovalDisposition,
 } from '@victframework/runtime';
-import { assertActorScope, VictControlError } from '@victframework/runtime';
+import { assertActorScope, VictControlError, sameAgentTurnFileRefs, snapshotAgentTurnFileRefs, type AgentTurnFileRef } from '@victframework/runtime';
 import type { AgentStreamEvent } from '@victframework/contracts';
+import { sha256 } from '@victframework/contracts/sha256';
 import type {
   AgentApprovalRecord,
   AgentToolInvocationRecord,
@@ -35,6 +37,8 @@ import type { EffectClass } from '@victframework/kernel';
 export interface AgentTurnExecutor {
   /** The agent-profile identity this executor is bound to. */
   readonly agentProfileVersion: string;
+  /** Required for a selected executor; optional for the legacy single binding. */
+  readonly activationVersion?: string;
   /** Execute one turn; the executor emits events through the handle. */
   executeTurn(
     command: {
@@ -44,6 +48,7 @@ export interface AgentTurnExecutor {
       readonly actorId: string;
       readonly input: string;
       readonly inputSummary: string;
+      readonly admission?: AgentTurnAdmissionBinding;
     },
     handle: {
       readonly abortSignal: AbortSignal;
@@ -56,10 +61,50 @@ export interface AgentTurnExecutor {
   }>;
 }
 
+/** Closed selectors from the command. None conveys execution authority. */
+export interface AgentTurnAdmissionSelectors {
+  readonly selectionId?: string;
+  readonly applicationReleaseVersion?: string;
+  readonly expectedReleaseSelectionRevision?: number;
+  readonly expectedSettingsRevision?: string;
+  readonly fileRefs?: readonly AgentTurnFileRef[];
+}
+
+export interface AgentTurnStartInput extends AgentTurnAdmissionSelectors {
+  readonly threadId: string;
+  readonly input: string;
+  readonly inputSummary?: string;
+  readonly idempotencyKey?: string;
+}
+
+export interface ResolvedAgentTurnAdmission {
+  readonly binding: AgentTurnAdmissionBinding;
+  readonly executor: AgentTurnExecutor;
+}
+
+/**
+ * Trusted host seam. Authorize the actor/thread, read the native release
+ * occurrence and approved activation catalog, and resolve permitted settings,
+ * credentials and the restrictive tool grant as a single snapshot. The
+ * returned executor must stay bound to that snapshot, not consult live mutable
+ * defaults at dispatch. Only binding metadata, never credentials, is persisted.
+ */
+export type AgentTurnAdmissionResolver = (request: {
+  readonly actor: AuthenticatedActorContext;
+  readonly threadId: string;
+  readonly selectors: AgentTurnAdmissionSelectors;
+}) => ResolvedAgentTurnAdmission | undefined | Promise<ResolvedAgentTurnAdmission | undefined>;
+
 export interface AgentTurnServiceOptions {
   readonly stores: AgentControlStores;
   /** The bound turn executor (optional: commands fail closed without one). */
   readonly executor?: AgentTurnExecutor;
+  /**
+   * When supplied, all starts use this fail-closed path, never legacy fallback.
+   * On startup, reconcile abandoned turns before admitting or replaying HTTP
+   * traffic. A persisted intent cannot be safely dispatched after a restart.
+   */
+  readonly resolveAdmission?: AgentTurnAdmissionResolver;
   readonly clock?: () => number;
   readonly ids?: {
     turnId(): string;
@@ -91,6 +136,12 @@ export interface AgentTurnStartResult {
 export class AgentTurnService {
   readonly #stores: AgentControlStores;
   readonly #executor: AgentTurnExecutor | undefined;
+  readonly #resolveAdmission: AgentTurnAdmissionResolver | undefined;
+  readonly #admitting = new Map<
+    string,
+    { digest: string; result: Promise<AgentTurnStartResult> }
+  >();
+  readonly #outcomes = new Map<string, Promise<AgentTurnRecord>>();
   readonly #clock: () => number;
   readonly #ids: Required<NonNullable<AgentTurnServiceOptions['ids']>>;
   readonly #inputSummaryLimit: number;
@@ -99,6 +150,7 @@ export class AgentTurnService {
   constructor(options: AgentTurnServiceOptions) {
     this.#stores = options.stores;
     this.#executor = options.executor;
+    this.#resolveAdmission = options.resolveAdmission;
     this.#clock = options.clock ?? (() => Date.now());
     this.#ids = {
       turnId: options.ids?.turnId ?? failIds,
@@ -116,44 +168,186 @@ export class AgentTurnService {
     return this.#executor?.agentProfileVersion;
   }
 
-  /**
-   * Start a turn: durable intent FIRST, then execution through the bound
-   * executor. No executor composed (or profile mismatch) fails closed
-   * BEFORE any execution.
-   */
+  /** Start a turn: admit an immutable binding, durably record intent, then execute. */
   async startTurn(
     actor: AuthenticatedActorContext,
-    input: {
-      readonly threadId: string;
-      readonly input: string;
-      readonly inputSummary?: string;
-      readonly applicationReleaseVersion?: string;
-    },
+    input: AgentTurnStartInput,
   ): Promise<AgentTurnStartResult> {
     assertActorScope(actor, 'agent.turn.start');
-    if (this.#executor === undefined) {
+    if (this.#resolveAdmission === undefined && this.#executor === undefined) {
       throw new VictControlError(
         'VICT_TURN_EXECUTOR_UNAVAILABLE',
         'No agent-turn executor is composed in this deployment; turns cannot start.',
       );
     }
-    if (input.threadId === undefined || input.threadId.length === 0) {
+    if (typeof input.threadId !== 'string' || input.threadId.length === 0) {
       throw new VictControlError('VICT_TURN_THREAD_REQUIRED', 'A turn requires a thread id.');
     }
-    const turnId = this.#ids.turnId();
-    const streamId = this.#ids.streamId();
+    if (this.#resolveAdmission === undefined) {
+      // Preserve the legacy direct composition's optional release annotation.
+      // A version on an idempotent command is a client guard, not provenance:
+      // the older command path did not attach it to trusted legacy records.
+      if (
+        input.selectionId !== undefined ||
+        input.expectedReleaseSelectionRevision !== undefined ||
+        input.expectedSettingsRevision !== undefined ||
+        input.fileRefs !== undefined
+      ) {
+        throw new VictControlError(
+          'VICT_TURN_ADMISSION_UNAVAILABLE',
+          'Turn selection is not composed.',
+        );
+      }
+      const legacyInput =
+        input.idempotencyKey === undefined
+          ? input
+          : { threadId: input.threadId, input: input.input };
+      return this.#startBound(actor, legacyInput, this.#ids.turnId(), this.#executor!);
+    }
+
+    if (
+      typeof input.idempotencyKey !== 'string' ||
+      !/^[a-zA-Z0-9._:-]{1,128}$/.test(input.idempotencyKey)
+    ) {
+      throw new VictControlError(
+        'VICT_COMMAND_IDEMPOTENCY_KEY_INVALID',
+        'A selected turn requires a bounded idempotency key.',
+      );
+    }
+    const fileRefs = input.fileRefs === undefined ? undefined : snapshotAgentTurnFileRefs(input.fileRefs);
+    if (input.fileRefs !== undefined && !fileRefs) {
+      throw new VictControlError('VICT_TURN_FILE_SELECTION_INVALID', 'The selected file references are not valid.');
+    }
+    const selectors = Object.freeze({
+      ...(fileRefs ? { fileRefs } : {}),
+      ...(input.selectionId !== undefined ? { selectionId: input.selectionId } : {}),
+      ...(input.applicationReleaseVersion !== undefined
+        ? { applicationReleaseVersion: input.applicationReleaseVersion }
+        : {}),
+      ...(input.expectedReleaseSelectionRevision !== undefined
+        ? { expectedReleaseSelectionRevision: input.expectedReleaseSelectionRevision }
+        : {}),
+      ...(input.expectedSettingsRevision !== undefined
+        ? { expectedSettingsRevision: input.expectedSettingsRevision }
+        : {}),
+    });
+    const pinnedInput = { threadId: input.threadId, input: input.input };
+    // Same logical request owns one durable identity even if the HTTP
+    // command lease expired after the original intent was written.
+    const turnId = `admitted:${sha256(JSON.stringify([actor.actorId, input.idempotencyKey]))}`;
+    const digest = sha256(JSON.stringify([pinnedInput.threadId, pinnedInput.input, selectors]));
+    const inFlight = this.#admitting.get(turnId);
+    if (inFlight !== undefined) {
+      if (inFlight.digest !== digest) throw replayConflict();
+      return inFlight.result;
+    }
+    const result = this.#startSelected(
+      actor,
+      pinnedInput,
+      selectors,
+      turnId,
+      digest,
+      this.#resolveAdmission,
+    );
+    this.#admitting.set(turnId, { digest, result });
+    try {
+      return await result;
+    } finally {
+      this.#admitting.delete(turnId);
+    }
+  }
+
+  async #startSelected(
+    actor: AuthenticatedActorContext,
+    input: AgentTurnStartInput,
+    selectors: AgentTurnAdmissionSelectors,
+    turnId: string,
+    digest: string,
+    resolve: AgentTurnAdmissionResolver,
+  ): Promise<AgentTurnStartResult> {
+    const prior = await this.#stores.turns.getTurn(turnId);
+    if (prior !== undefined) return this.#replaySelected(actor, prior, digest);
+    const resolved = await resolve({ actor, threadId: input.threadId, selectors });
+    if (resolved === undefined) {
+      throw new VictControlError(
+        'VICT_TURN_ADMISSION_DENIED',
+        'The requested turn selection is not available.',
+      );
+    }
+    const binding = snapshotAdmission(resolved.binding);
+    if (
+      resolved.executor.agentProfileVersion !== binding.agentProfileVersion ||
+      resolved.executor.activationVersion !== binding.activationVersion ||
+      typeof resolved.executor.executeTurn !== 'function'
+    ) {
+      throw new VictControlError(
+        'VICT_TURN_ADMISSION_INVALID',
+        'The admitted executor does not match its binding.',
+      );
+    }
+    if (
+      (selectors.applicationReleaseVersion !== undefined &&
+        selectors.applicationReleaseVersion !== binding.applicationReleaseVersion) ||
+      (selectors.selectionId !== undefined && selectors.selectionId !== binding.selectionId) ||
+      (selectors.expectedReleaseSelectionRevision !== undefined &&
+        selectors.expectedReleaseSelectionRevision !== binding.releaseSelectionRevision) ||
+      (selectors.expectedSettingsRevision !== undefined &&
+        selectors.expectedSettingsRevision !== binding.settingsRevision) ||
+      !sameAgentTurnFileRefs(selectors.fileRefs, binding.fileRefs)
+    ) {
+      throw new VictControlError(
+        'VICT_TURN_ADMISSION_STALE',
+        'The requested turn selection has changed.',
+      );
+    }
+    // Capture the exact function once even if the composition is later replaced.
+    const executor = Object.freeze({
+      agentProfileVersion: binding.agentProfileVersion,
+      activationVersion: binding.activationVersion,
+      executeTurn: resolved.executor.executeTurn.bind(resolved.executor),
+    });
+    return this.#startBound(actor, input, turnId, executor, binding, digest);
+  }
+
+  #replaySelected(
+    actor: AuthenticatedActorContext,
+    turn: AgentTurnRecord,
+    digest: string,
+  ): AgentTurnStartResult {
+    if (
+      turn.actorId !== actor.actorId ||
+      turn.admission === undefined ||
+      turn.admissionRequestDigest !== digest
+    ) {
+      throw replayConflict();
+    }
+    const safeTurn = publicTurn(turn);
+    return {
+      turn: safeTurn,
+      outcomePromise: this.#outcomes.get(turn.turnId) ?? Promise.resolve(safeTurn),
+    };
+  }
+
+  async #startBound(
+    actor: AuthenticatedActorContext,
+    input: AgentTurnStartInput,
+    turnId: string,
+    executor: AgentTurnExecutor,
+    binding?: AgentTurnAdmissionBinding,
+    admissionRequestDigest?: string,
+  ): Promise<AgentTurnStartResult> {
     const now = this.#clock();
-    // Safe bounded input summary — NEVER the full prompt (DATA-005).
-    const inputSummary = safeInputSummary(input.input, this.#inputSummaryLimit);
     const intent: AgentTurnRecord = {
       turnId,
-      streamId,
+      streamId: this.#ids.streamId(),
       threadId: input.threadId,
       actorId: actor.actorId,
-      agentProfileVersion: this.#executor.agentProfileVersion,
-      activationVersion: undefined,
-      applicationReleaseVersion: input.applicationReleaseVersion,
-      inputSummary,
+      agentProfileVersion: executor.agentProfileVersion,
+      activationVersion: binding?.activationVersion,
+      applicationReleaseVersion:
+        binding?.applicationReleaseVersion ?? input.applicationReleaseVersion,
+      ...(binding !== undefined ? { admission: binding, admissionRequestDigest } : {}),
+      inputSummary: safeInputSummary(input.input, this.#inputSummaryLimit),
       status: 'intent',
       createdAt: now,
       updatedAt: now,
@@ -163,23 +357,59 @@ export class AgentTurnService {
       victRunId: undefined,
       mastraRunId: undefined,
     };
-    // Durable intent BEFORE execution (restart-safe ordering).
-    await this.#stores.turns.createTurnIntent(intent);
-    const started = await this.#stores.turns.startTurn(turnId, this.#clock());
+
+    let started: AgentTurnRecord;
+    try {
+      // Durable intent BEFORE execution. Creation and the intent→running
+      // transition fence a second process racing under an expired HTTP lease.
+      await this.#stores.turns.createTurnIntent(intent);
+      started = await this.#stores.turns.startTurn(turnId, this.#clock());
+    } catch (error) {
+      if (
+        admissionRequestDigest === undefined ||
+        !(error instanceof VictControlError) ||
+        !['VICT_CONTROL_TURN_COLLISION', 'VICT_CONTROL_TURN_INVALID_TRANSITION'].includes(
+          error.code,
+        )
+      )
+        throw error;
+      const prior = await this.#stores.turns.getTurn(turnId);
+      if (prior === undefined) throw error;
+      return this.#replaySelected(actor, prior, admissionRequestDigest);
+    }
+
     const controller = new AbortController();
     this.#active.set(turnId, controller);
-    const outcomePromise = this.#runTurn(started, controller, input.input);
-    return { turn: started, outcomePromise };
+    const outcomePromise = this.#runTurn(started, controller, input.input, executor, binding)
+      .then(publicTurn)
+      .finally(() => this.#outcomes.delete(turnId));
+    this.#outcomes.set(turnId, outcomePromise);
+    return { turn: publicTurn(started), outcomePromise };
   }
 
   async #runTurn(
     started: AgentTurnRecord,
     controller: AbortController,
     input: string,
+    executor: AgentTurnExecutor,
+    admission?: AgentTurnAdmissionBinding,
   ): Promise<AgentTurnRecord> {
     const turnId = started.turnId;
-    const executor = this.#executor as AgentTurnExecutor;
     try {
+      // A concurrent Stop may reach the store in the gap between durable
+      // admission and process-local dispatch. Never call the selected
+      // executor after observing an accepted cancellation.
+      if (
+        admission !== undefined &&
+        ((await this.#stores.turns.hasCancelIntent(turnId)) || controller.signal.aborted)
+      ) {
+        return await this.#stores.turns.completeTurn({
+          turnId,
+          status: 'cancelled',
+          at: this.#clock(),
+          errorCode: 'VICT_TURN_CANCELLED',
+        });
+      }
       const outcome = await executor.executeTurn(
         {
           turnId,
@@ -188,6 +418,7 @@ export class AgentTurnService {
           actorId: started.actorId,
           input,
           inputSummary: started.inputSummary,
+          ...(admission !== undefined ? { admission } : {}),
         },
         {
           abortSignal: controller.signal,
@@ -204,7 +435,6 @@ export class AgentTurnService {
         at: this.#clock(),
         ...(outcome.errorCode !== undefined ? { errorCode: outcome.errorCode } : {}),
       });
-      this.#active.delete(turnId);
       return completed;
     } catch (error) {
       // One honest terminal outcome; raw executor errors never propagate
@@ -217,11 +447,12 @@ export class AgentTurnService {
           errorCode: 'VICT_TURN_FAILED',
         })
         .catch(() => this.#stores.turns.getTurn(turnId));
-      this.#active.delete(turnId);
       if (fenced === undefined) {
         throw error;
       }
       return fenced;
+    } finally {
+      this.#active.delete(turnId);
     }
   }
 
@@ -276,7 +507,7 @@ export class AgentTurnService {
       subjectId: input.turnId,
       summary: result.duplicate ? 'duplicate cancel intent' : 'cancel intent recorded',
     });
-    return { turn: final, accepted: result.accepted, duplicate: result.duplicate };
+    return { turn: publicTurn(final), accepted: result.accepted, duplicate: result.duplicate };
   }
 
   /** Inspect one turn (safe record). */
@@ -293,7 +524,7 @@ export class AgentTurnService {
         'The turn belongs to a different actor.',
       );
     }
-    return turn;
+    return publicTurn(turn);
   }
 
   /** Record a durable tool-invocation intent (durable BEFORE invocation).
@@ -317,6 +548,28 @@ export class AgentTurnService {
     approvalDisposition?: EffectApprovalDisposition;
     effectPolicyIdentity?: string;
   }): Promise<AgentToolInvocationRecord> {
+    // Validate against the persisted pin even if this process was composed
+    // with only a legacy executor after reopening the same store.
+    const turn = await this.#stores.turns.getTurn(input.turnId);
+    if (turn === undefined && this.#resolveAdmission !== undefined) {
+      throw new VictControlError('VICT_TURN_MISSING', 'The turn does not exist.');
+    }
+    if (
+      turn?.admission !== undefined &&
+      (turn.actorId !== input.actorId ||
+        !turn.admission.allowedTools.some(
+          (grant) =>
+            grant.capabilityId === input.capabilityId &&
+            grant.capabilityRevision === input.capabilityRevision,
+        ) ||
+        !['running', 'awaiting-approval'].includes(turn.status) ||
+        (await this.#stores.turns.hasCancelIntent(turn.turnId)))
+    ) {
+      throw new VictControlError(
+        'VICT_TURN_TOOL_DENIED',
+        'This capability is outside the admitted turn grant.',
+      );
+    }
     const invocationId = this.#ids.invocationId();
     const now = this.#clock();
     // The idempotency key is DETERMINISTIC over the logical invocation
@@ -548,6 +801,79 @@ export class AgentTurnService {
  */
 export function safeInputSummary(input: string, _limit: number): string {
   return `user-input:length=${input.length}`;
+}
+
+function publicTurn(turn: AgentTurnRecord): AgentTurnRecord {
+  if (turn.admissionRequestDigest === undefined) return turn;
+  const { admissionRequestDigest: _guard, ...safe } = turn;
+  return safe;
+}
+
+function replayConflict(): VictControlError {
+  return new VictControlError(
+    'VICT_COMMAND_IDEMPOTENCY_CONFLICT',
+    'The same turn key refers to a different request.',
+  );
+}
+
+const ADMISSION_ID = /^[a-zA-Z0-9._:/@+-]{1,128}$/;
+// An admitted provider model is an opaque vendor identifier, not a VICT ID.
+// Preserve native registry spellings (for example OpenRouter's '~' aliases).
+// The trusted route resolver still checks exact provider/connection membership.
+const ADMISSION_MODEL_ID = /^[a-zA-Z0-9._:/@+~-]{1,128}$/;
+function invalidAdmission(): never {
+  throw new VictControlError(
+    'VICT_TURN_ADMISSION_INVALID',
+    'The host did not resolve an exact turn binding.',
+  );
+}
+function admissionId(value: unknown): string {
+  if (typeof value !== 'string' || !ADMISSION_ID.test(value)) return invalidAdmission();
+  return value;
+}
+function admissionModelId(value: unknown): string {
+  if (typeof value !== 'string' || !ADMISSION_MODEL_ID.test(value)) return invalidAdmission();
+  return value;
+}
+function snapshotAdmission(source: AgentTurnAdmissionBinding): AgentTurnAdmissionBinding {
+  if (
+    !source ||
+    source.schema !== 'vict.agent-turn-admission@1' ||
+    !Number.isSafeInteger(source.releaseSelectionRevision) ||
+    source.releaseSelectionRevision < 1 ||
+    !Array.isArray(source.allowedTools) ||
+    source.allowedTools.length > 256
+  )
+    return invalidAdmission();
+  const fileRefs = source.fileRefs === undefined ? undefined : snapshotAgentTurnFileRefs(source.fileRefs);
+  if (source.fileRefs !== undefined && (!fileRefs || source.allowedTools.length !== 0)) return invalidAdmission();
+  const keys = new Set<string>();
+  const allowedTools = source.allowedTools.map((entry) => {
+    if (!entry) return invalidAdmission();
+    const capabilityId = admissionId(entry.capabilityId);
+    const capabilityRevision = admissionId(entry.capabilityRevision);
+    const key = JSON.stringify([capabilityId, capabilityRevision]);
+    if (keys.has(key)) return invalidAdmission();
+    keys.add(key);
+    return Object.freeze({ capabilityId, capabilityRevision });
+  });
+  return Object.freeze({
+    schema: 'vict.agent-turn-admission@1',
+    applicationId: admissionId(source.applicationId),
+    applicationReleaseVersion: admissionId(source.applicationReleaseVersion),
+    releaseSelectionRevision: source.releaseSelectionRevision,
+    selectionId: admissionId(source.selectionId),
+    settingsRevision: admissionId(source.settingsRevision),
+    policyRevision: admissionId(source.policyRevision),
+    agentProfileVersion: admissionId(source.agentProfileVersion),
+    activationVersion: admissionId(source.activationVersion),
+    providerConnectionId: admissionId(source.providerConnectionId),
+    providerId: admissionId(source.providerId),
+    modelId: admissionModelId(source.modelId),
+    behaviorMode: admissionId(source.behaviorMode),
+    allowedTools: Object.freeze(allowedTools),
+    ...(fileRefs ? { fileRefs } : {}),
+  });
 }
 
 function failIds(): string {

@@ -17,3 +17,5 @@ export type {
   SqliteAgentControlOptions,
   SqliteAgentControlStoreSet,
 } from './agent-control-adapter.js';
+export { createSqliteConversationControlErasure } from './conversation-control-erasure.js';
+export type { SqliteConversationControlFence, SqliteConversationControlTreeFence, SqliteConversationControlErasureStatus } from './conversation-control-erasure.js';

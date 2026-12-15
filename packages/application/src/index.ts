@@ -69,6 +69,12 @@ export { createNativeApplicationHost } from './native-binding.js';
 export type {
   NativeApplicationMount,
   NativeWorkflowRegistration,
+  NativeAgentActionContext,
+  NativeAgentActionOutcome,
+  NativeAgentActionRegistration,
+  NativeOwnerCommandRegistration,
+  NativeOwnerCommandRequest,
+  NativeOwnerCommandScope,
   NativeActor,
   NativeActionRequest,
   NativeActionReceipt,
@@ -76,11 +82,21 @@ export type {
 } from './native-binding.js';
 export {
   createNativeScheduleRunner,
+  currentNativeScheduleTick,
   prepareNativeApplicationAssembly,
+  prepareNativeAgentApplicationAssembly,
+  prepareNativeComposedApplicationAssembly,
+  projectNativeComposedManifest,
+  NATIVE_AGENT_PROFILE_LIMIT,
   validateNativeScheduleDeclaration,
 } from './native-application-assembly.js';
 export type {
   NativeApplicationAssembly,
+  NativeAgentApplicationAssembly,
+  NativeComposedApplicationAssembly,
+  NativeComposedManifestInput,
+  NativeComposedWorkflowStamp,
+  NativeSelectedApplicationAssembly,
   NativeAssemblyReference,
   NativeAgentProfileStamp,
   NativeAgentActivation,

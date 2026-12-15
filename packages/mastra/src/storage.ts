@@ -1,6 +1,11 @@
 import { chmodSync, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, resolve, dirname, sep } from 'node:path';
 import { LibSQLStore } from '@mastra/libsql';
+import { Memory } from '@mastra/memory';
+import { type GuardedConversationLifecycle, protectBranchStore, protectGuardedBranchStore } from './branch-store-protection.js';
+
+const BRANCH_REVIEW_FILENAME = 'mastra-conversation-branches.review.db';
+const GUARDED_BRANCH_REVIEW_FILENAME = 'mastra-conversation-tree-guarded.review.db';
 
 /**
  * Dedicated Mastra storage composition (MSTR-003, amendment §8.2/§8.3).
@@ -211,6 +216,11 @@ export interface DedicatedMastraStoreOptions {
    * inside the dedicated store directory.
    */
   readonly fileName?: string;
+  /** Isolated synthetic review store only. No automatic history retention or
+   * deletion until protected ancestors have a governed lifecycle. */
+  readonly experimentalConversationBranches?: true;
+  /** Explicit and separate disposable lifecycle. Never open the ordinary branch store in this mode. */
+  readonly experimentalGuardedConversationTree?: 'initialize-fresh' | 'reopen-existing';
   /**
    * EXPLICIT retention bounds (MSTR-011). Every bound is required and is
    * validated as a positive finite integer within the documented limit —
@@ -450,7 +460,29 @@ export async function createDedicatedMastraStore(
 ): Promise<DedicatedMastraStore> {
   const dir = resolveProtectedStoreDir({ dataDir: options.dataDir });
   // ALL input validation happens BEFORE any filesystem mutation.
-  const fileName = assertPlainStoreFileName(options.fileName ?? 'mastra-store.db');
+  const guarded = options.experimentalGuardedConversationTree;
+  if (
+    guarded !== undefined &&
+    ((guarded !== 'initialize-fresh' && guarded !== 'reopen-existing') ||
+      !Object.getOwnPropertyDescriptor(Memory.prototype, 'supportsGuardedConversationTreeWriter')
+        ?.get)
+  )
+    throw new Error('VICT_MASTRA_GUARDED_BRANCH_WRITER_UNAVAILABLE');
+  const branchReview = options.experimentalConversationBranches === true || guarded !== undefined;
+  if (
+    (branchReview && options.fileName !== undefined) ||
+    options.fileName === BRANCH_REVIEW_FILENAME ||
+    options.fileName === GUARDED_BRANCH_REVIEW_FILENAME
+  ) {
+    throw new Error('VICT_MASTRA_BRANCH_REVIEW_FILENAME_RESERVED');
+  }
+  const fileName = assertPlainStoreFileName(
+    guarded
+      ? GUARDED_BRANCH_REVIEW_FILENAME
+      : branchReview
+        ? BRANCH_REVIEW_FILENAME
+        : (options.fileName ?? 'mastra-store.db'),
+  );
   const messagesMaxAgeMs = assertRetentionBound(
     options.retention?.messagesMaxAgeMs,
     'The messages retention bound',
@@ -481,12 +513,24 @@ export async function createDedicatedMastraStore(
   const realStoreDir = assertStoreDirContained(dir, storeDir);
   const databasePath = resolve(storeDir, fileName);
   assertExistingDatabaseTargetContained(databasePath, realStoreDir);
+  if (guarded) {
+    const target = lstatSync(databasePath, { throwIfNoEntry: false });
+    if (
+      (guarded === 'initialize-fresh' && target) ||
+      (guarded === 'reopen-existing' && (!target?.isFile() || target.isSymbolicLink()))
+    )
+      throw new Error('VICT_MASTRA_GUARDED_BRANCH_STORE_MISMATCH');
+  }
 
   const retention: Record<string, Record<string, { maxAge: string }>> = {
-    memory: {
-      messages: { maxAge: `${messagesMaxAgeMs}ms` },
-      threads: { maxAge: `${threadsMaxAgeMs}ms` },
-    },
+    ...(branchReview
+      ? {}
+      : {
+          memory: {
+            messages: { maxAge: `${messagesMaxAgeMs}ms` },
+            threads: { maxAge: `${threadsMaxAgeMs}ms` },
+          },
+        }),
     observability: { spans: { maxAge: `${spansMaxAgeMs}ms` } },
   };
 
@@ -494,7 +538,10 @@ export async function createDedicatedMastraStore(
     id: 'vict-mastra-store',
     url: `file:${databasePath}`,
     retention: retention as never,
+    ...(guarded && process.platform === 'win32' ? { localPragmas: { mmapSize: 0 } } : {}),
   });
+
+  if (branchReview) protectBranchStore(store);
 
   // Eager, awaited initialization: schema exists before any caller
   // proceeds (turn execution, close/reopen, fresh-process restoration).
@@ -531,6 +578,26 @@ export async function createDedicatedMastraStore(
       'VICT_MASTRA_STORAGE_PATH_INVALID',
       'The dedicated store could not initialize its memory domain.',
     );
+  }
+  if (guarded) {
+    try {
+      const domain = memoryDomain as typeof memoryDomain & {
+        dedicatedConversationTreeLifecycle?(args: { verifyArchivedFence(): false }): GuardedConversationLifecycle;
+      };
+      const lifecycle = domain.dedicatedConversationTreeLifecycle?.({
+        verifyArchivedFence: () => false,
+      });
+      if (!lifecycle || typeof lifecycle.stampTurn !== 'function')
+        throw new Error('VICT_MASTRA_GUARDED_BRANCH_WRITER_UNAVAILABLE');
+      if (guarded === 'initialize-fresh') await lifecycle.initializeEmptyQualificationStore();
+      const revision = await lifecycle.revision();
+      if (typeof revision !== 'bigint' || revision < 0n)
+        throw new Error('VICT_MASTRA_GUARDED_BRANCH_STORE_MISMATCH');
+      protectGuardedBranchStore(store, lifecycle);
+    } catch (error) {
+      await store.close().catch(() => undefined);
+      throw error;
+    }
   }
   await store.getStore('observability');
 

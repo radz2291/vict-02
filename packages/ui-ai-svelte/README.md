@@ -83,3 +83,17 @@ media paint still refuses explicitly; it is not replaced with invented pixels.
 Provider/context limits, browser canvas/codec capability, dependency behavior and
 machine resources remain real constraints. Capture proves appearance of its
 stated region only, never bindings, actions, execution or semantic correctness.
+
+### Plain Node conversation authoring metadata
+
+A server-side compiler can import `aiConversationAuthoringDescriptors` from
+`@victframework/ui-ai-svelte/authoring-metadata` without a Svelte loader. This
+bounded catalog covers stock transcript (revision 1), prompt input (revision
+3), public reasoning (revision 1), and tool display (revision 1). Pass it as
+`uiExtensions` when compiling the exact declaration. This is descriptor
+metadata only, not a renderer, an execution grant, or an eligibility decision
+for provider reasoning. In the browser register matching implementations from
+the same version's `@victframework/ui-ai-svelte/authoring` export.
+
+The package build generates the Node entry from the same descriptor modules
+used by the browser authoring registry.

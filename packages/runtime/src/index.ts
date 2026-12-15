@@ -210,6 +210,7 @@ export type {
   TurnToolSlotAllocation,
   AgentToolInvocationStore,
   AgentTurnCorrelation,
+  AgentTurnAdmissionBinding,
   AgentTurnRecord,
   AgentTurnStatus,
   AgentTurnStore,
@@ -334,3 +335,10 @@ export type {
   HostedCoordinationErrorCode,
 } from './hosted-coordination.js';
 export { readDescriptionActivation, readDescriptionDefault } from './description.js';
+export { AgentReasoningLiveHub } from './agent-reasoning-hub.js';
+export type {
+  AgentReasoningLiveSubscription,
+  AgentReasoningLivePublisher,
+} from './agent-reasoning-hub.js';
+
+export { snapshotAgentTurnFileRefs, sameAgentTurnFileRefs, type AgentTurnFileRef } from './agent-turn-file-refs.js';

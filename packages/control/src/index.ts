@@ -29,9 +29,16 @@ export {
   createControlPlaneSandboxSimulator,
 } from './control-plane-simulation.js';
 export type {
+  AgentTurnAdmissionResolver,
+  AgentTurnAdmissionSelectors,
   AgentTurnExecutor,
+  AgentTurnStartInput,
+  ResolvedAgentTurnAdmission,
   AgentTurnServiceOptions,
   AgentTurnStartResult,
   ToolApprovalPolicy,
 } from './agent-turns.js';
 export { AgentTurnService, safeInputSummary } from './agent-turns.js';
+
+export { OWNER_CONVERSATION_DELETE_COMMAND, OWNER_CONVERSATION_DELETE_CONFIRMATION_TTL_MS, OwnerConversationDeleteCommand, ownerConversationDeleteTreeStamp } from './owner-conversation-delete.js';
+export type { OwnerConversationDeleteAuthority, OwnerConversationDeleteFence, OwnerConversationDeleteGrant, OwnerConversationDeleteState, OwnerConversationDeleteTarget, OwnerConversationDeleteTransaction, OwnerConversationDeleteTree, OwnerConversationDeleteTreeTarget, OwnerConversationDeleteTreeFence, OwnerConversationDeleteTreeCoordinator } from './owner-conversation-delete.js';

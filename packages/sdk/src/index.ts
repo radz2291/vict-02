@@ -135,6 +135,7 @@ export type {
   FormBinding,
   FormField,
   ReleaseActivation,
+  ReleaseGraphActivationReference,
   ReleaseDataAdapter,
   ReleaseComponentRegistry,
   ReleaseProvenance,

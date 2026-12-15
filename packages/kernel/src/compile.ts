@@ -27,12 +27,18 @@ import type {
 } from './types.js';
 import { MAX_BRANCH_COUNT, MAX_DELAY_MS_LIMIT, RETRY_MAX_ATTEMPTS_LIMIT } from './types.js';
 
+/** Static contract identity used only by compilation. Execution still requires
+ * real parsers through ContractEnvironment and never accepts these descriptors. */
+export interface CompileContractEnvironment extends Pick<ContractEnvironment, 'has' | 'isCompatible'> {
+  get(contractId: string): Readonly<{ revision: string }> | undefined;
+}
+
 export interface CompileGraphInput {
   readonly definition: ApplicationGraphDefinition;
   /** Capability knowledge; unknown capability ids fail compilation. */
   readonly capabilities: CapabilityIndex;
   /** Contract knowledge; unknown referenced contract ids and statically incompatible adjacent contracts fail compilation. */
-  readonly contracts: ContractEnvironment;
+  readonly contracts: CompileContractEnvironment;
 }
 
 interface Adjacency {
@@ -320,7 +326,7 @@ function edgeKindAllowedFor(sourceKind: CompiledNode['kind'], edgeKind: string):
 function checkWaitContract(
   nodeId: string,
   contractId: string,
-  contracts: ContractEnvironment,
+  contracts: CompileContractEnvironment,
 ): GraphIssue[] {
   if (contracts.get(contractId) === undefined) {
     return [

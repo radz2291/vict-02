@@ -1,13 +1,24 @@
-import type { AgentProfileActivation, AgentControlStores } from '@victframework/runtime';
-import { AgentStreamHub } from '@victframework/runtime';
+import type {
+  AgentProfileActivation,
+  AgentControlStores,
+  AgentTurnAdmissionBinding,
+} from '@victframework/runtime';
+import { AgentStreamHub, sameAgentTurnFileRefs, snapshotAgentTurnFileRefs } from '@victframework/runtime';
 import type { AgentStreamEvent } from '@victframework/contracts';
-import { AgentTurnService } from '@victframework/control';
+import { AgentTurnService, type AgentTurnExecutor } from '@victframework/control';
 import { MastraProductAgent } from './adapter.js';
 import type { MastraProductAgentConfig } from './adapter.js';
+import { routeForGovernedFileContext } from './governed-file-context.js';
+import { MASTRA_ADAPTER_REVISION } from './compatibility.js';
+import {
+  openMastraProviderSummary,
+  type MastraProviderSummaryBinding,
+} from './provider-summary.js';
 import {
   buildCapabilityTools,
   createCapabilityLiveRunRegistry,
   runWithBridgeTurnScope,
+  sanitizeCapabilityToolName,
   type CapabilityBridgeDeps,
 } from './tool-bridge.js';
 
@@ -35,6 +46,8 @@ export interface MastraTurnExecutorDeps {
   readonly agentConfig: MastraProductAgentConfig;
   readonly hub: AgentStreamHub;
   readonly capabilityBridge: CapabilityBridgeDeps;
+  /** Optional trusted provider summary path; never a v1 emission destination. */
+  readonly providerSummary?: MastraProviderSummaryBinding;
   readonly clock?: () => number;
   readonly ids?: ConstructorParameters<typeof AgentTurnService>[0]['ids'];
 }
@@ -46,9 +59,40 @@ export interface MastraTurnComposition {
   readonly capabilityTools: Record<string, unknown>;
 }
 
-/** Build the composed Mastra turn executor (turn service + executor). */
-export function composeMastraTurnExecutor(deps: MastraTurnExecutorDeps): MastraTurnComposition {
-  const clock = deps.clock ?? (() => Date.now());
+/** One immutable activation's executor, for a trusted shared turn service. */
+export interface PreparedMastraTurnExecutor {
+  readonly executor: AgentTurnExecutor & { readonly activationVersion: string };
+  readonly productAgent: MastraProductAgent;
+  readonly capabilityTools: Record<string, unknown>;
+}
+
+/**
+ * Prepare a registered executor without creating an independent turn service.
+ * The native host supplies the exact selected activation and a protected
+ * model factory; it must not resolve either from client-controlled fields.
+ */
+export function prepareMastraTurnExecutor(
+  deps: Omit<MastraTurnExecutorDeps, 'clock' | 'ids'> & {
+    /** Required when this executor serves resolved admissions. Empty means no governed tools. */
+    readonly allowedTools?: AgentTurnAdmissionBinding['allowedTools'];
+  },
+): PreparedMastraTurnExecutor {
+  const exactToolKey = (id: string, revision: string) => JSON.stringify([id, revision]);
+  const keys = (grant: AgentTurnAdmissionBinding['allowedTools']) =>
+    grant.map((ref) => exactToolKey(ref.capabilityId, ref.capabilityRevision));
+  const allowed = deps.allowedTools === undefined ? undefined : new Set(keys(deps.allowedTools));
+  const exactNames = new Map(
+    deps.activation.capabilities.map((ref) => [
+      exactToolKey(ref.id, ref.revision),
+      sanitizeCapabilityToolName(ref.id),
+    ]),
+  );
+  if (
+    allowed &&
+    (allowed.size !== deps.allowedTools?.length || [...allowed].some((key) => !exactNames.has(key)))
+  ) {
+    throw new Error('VICT_MASTRA_TOOL_GRANT_INVALID');
+  }
   const emit = async (event: AgentStreamEvent): Promise<void> => {
     // Every event crosses the final vict.agent-stream@1 schema gate at the
     // hub's publish boundary; durable kinds are persisted there.
@@ -63,9 +107,18 @@ export function composeMastraTurnExecutor(deps: MastraTurnExecutorDeps): MastraT
   // another composition's owner.
   const liveRunRegistry =
     deps.capabilityBridge.liveRunRegistry ?? createCapabilityLiveRunRegistry();
-  const capabilityTools = buildCapabilityTools(deps.activation, {
+  // Both governed and helper tools consume the adapter's turn-local budget.
+  // Tools are constructed before the agent; execution before it is ready is denied.
+  let consumeTurnToolBudget: NonNullable<CapabilityBridgeDeps['budgetGate']> = () => 'outside-turn';
+  const hostBudgetGate = deps.capabilityBridge.budgetGate;
+  const allCapabilityTools = buildCapabilityTools(deps.activation, {
     ...deps.capabilityBridge,
     liveRunRegistry,
+    budgetGate: () => {
+      const hostVerdict = hostBudgetGate?.();
+      if (hostVerdict !== undefined && hostVerdict !== 'allowed') return hostVerdict;
+      return consumeTurnToolBudget();
+    },
     // Live-owner attempt fencing (single-process envelope): the durable
     // claim is the single ownership gate; settlements are EXACT-BINDING on
     // the attempt fence, and an abandoned running attempt is reconciled
@@ -85,13 +138,36 @@ export function composeMastraTurnExecutor(deps: MastraTurnExecutorDeps): MastraT
     },
   });
 
+  const capabilityTools =
+    allowed === undefined
+      ? allCapabilityTools
+      : Object.freeze(
+          Object.fromEntries(
+            [...allowed].map((key) => {
+              const name = exactNames.get(key)!;
+              return [name, allCapabilityTools[name]];
+            }),
+          ),
+        );
+  const fileSetup = deps.agentConfig.selectedFileContext;
+  const pinnedFileContext = fileSetup && Object.freeze({
+    refs: snapshotAgentTurnFileRefs(fileSetup.refs),
+    providerConnectionId: fileSetup.providerConnectionId,
+    route: routeForGovernedFileContext(fileSetup.mediaType),
+  });
   const productAgent = MastraProductAgent.create(deps.activation, {
     ...deps.agentConfig,
     capabilityTools,
   });
 
-  const executor = {
+  consumeTurnToolBudget = () => productAgent.capabilityBudgetGate();
+  const providerSummary = deps.providerSummary && Object.freeze({
+    ...deps.providerSummary,
+    route: Object.freeze({ ...deps.providerSummary.route }),
+  });
+  const executor: PreparedMastraTurnExecutor['executor'] = Object.freeze({
     agentProfileVersion: deps.activation.agentProfileVersion,
+    activationVersion: deps.activation.activationVersion,
     executeTurn: async (
       command: {
         readonly turnId: string;
@@ -100,6 +176,7 @@ export function composeMastraTurnExecutor(deps: MastraTurnExecutorDeps): MastraT
         readonly actorId: string;
         readonly input: string;
         readonly inputSummary: string;
+        readonly admission?: AgentTurnAdmissionBinding;
       },
       handle: {
         readonly abortSignal: AbortSignal;
@@ -110,6 +187,25 @@ export function composeMastraTurnExecutor(deps: MastraTurnExecutorDeps): MastraT
       readonly text?: string;
       readonly errorCode?: string;
     }> => {
+      const admitted = command.admission;
+      if (!sameAgentTurnFileRefs(admitted?.fileRefs, pinnedFileContext?.refs) ||
+          (pinnedFileContext && (admitted?.providerConnectionId !== pinnedFileContext.providerConnectionId ||
+            admitted?.providerId !== pinnedFileContext.route.providerId ||
+            admitted?.modelId !== pinnedFileContext.route.modelId))) {
+        return { status:'failed', errorCode:'VICT_MASTRA_FILE_CONTEXT_SCOPE_INVALID' };
+      }
+      if (admitted !== undefined) {
+        const expected = keys(admitted.allowedTools);
+        if (
+          !allowed ||
+          expected.length !== allowed.size ||
+          !expected.every((key) => allowed.has(key)) ||
+          admitted.activationVersion !== deps.activation.activationVersion ||
+          admitted.agentProfileVersion !== deps.activation.agentProfileVersion
+        ) {
+          return { status: 'failed', errorCode: 'VICT_MASTRA_TOOL_GRANT_INVALID' };
+        }
+      }
       // Durable milestones are AWAITED through a SERIALIZED emission chain:
       // each publication starts only after the previous one settled, so a
       // strictly ordered, exactly-once durable sequence holds even for
@@ -128,7 +224,31 @@ export function composeMastraTurnExecutor(deps: MastraTurnExecutorDeps): MastraT
           publicationFailure = true;
         }
       };
-      const outcome = await runWithBridgeTurnScope(
+      // Optional display must never affect authoritative turn execution.
+      const summary = (() => {
+        if (!providerSummary || !admitted) return;
+        const modelPin = deps.activation.profile.profile.modelProfile;
+        const identity = admitted.providerId + '/' + admitted.modelId;
+        if (modelPin.provider !== admitted.providerId || modelPin.routerModel !== identity ||
+            productAgent.metadata.providerModelIdentity !== identity) return;
+        try {
+          return openMastraProviderSummary({
+            binding: providerSummary,
+            providerId: admitted.providerId,
+            modelId: admitted.modelId,
+            adapterRevision: MASTRA_ADAPTER_REVISION,
+            signal: handle.abortSignal,
+            scope: {
+              actorId: command.actorId, turnId: command.turnId,
+              threadId: command.threadId, streamId: command.streamId,
+            },
+          });
+        } catch {
+          return;
+        }
+      })();
+      let summaryOutcome: 'completed' | 'failed' | 'cancelled' = 'failed';
+      const execute = () => runWithBridgeTurnScope(
         {
           turnId: command.turnId,
           streamId: command.streamId,
@@ -153,6 +273,20 @@ export function composeMastraTurnExecutor(deps: MastraTurnExecutorDeps): MastraT
             },
           ),
       );
+      const outcome = await (async () => {
+        try {
+          const result = await (summary ? summary.run(execute) : execute());
+          // The transient display must not settle successfully before durable emissions.
+          await emissionChain;
+          summaryOutcome = result.status === 'cancelled' ? 'cancelled'
+            : result.status === 'completed' && !publicationFailure ? 'completed' : 'failed';
+          return result;
+        } finally {
+          try { summary?.finish(handle.abortSignal.aborted ? 'cancelled' : summaryOutcome); } catch {
+            // Transient display never changes the authoritative outcome.
+          }
+        }
+      })();
       // The chain has fully settled before the turn outcome is produced.
       await emissionChain;
       // Correlation: record the Mastra trace identity on the VICT turn
@@ -172,18 +306,18 @@ export function composeMastraTurnExecutor(deps: MastraTurnExecutorDeps): MastraT
         ...(outcome.errorCode !== undefined ? { errorCode: outcome.errorCode } : {}),
       };
     },
-  };
+  });
+  return { executor, productAgent, capabilityTools };
+}
 
+/** Legacy single-executor composition retains its original result and API. */
+export function composeMastraTurnExecutor(deps: MastraTurnExecutorDeps): MastraTurnComposition {
+  const { executor, productAgent, capabilityTools } = prepareMastraTurnExecutor(deps);
   const turnService = new AgentTurnService({
     stores: deps.stores,
     executor,
-    clock,
+    clock: deps.clock ?? (() => Date.now()),
     ...(deps.ids !== undefined ? { ids: deps.ids } : {}),
   });
-
-  return {
-    turnService,
-    productAgent,
-    capabilityTools,
-  };
+  return { turnService, productAgent, capabilityTools };
 }
