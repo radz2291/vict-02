@@ -386,6 +386,7 @@ it('uses skill context in the admitted provider steps and preserves only ordinar
   const reference = 'FIXTURE_EPHEMERAL_REFERENCE';
   const threadId = 'vict-conv-governed-skills-fixture';
   const input = 'Build a fictional log';
+  const empty = 'What skills do you have?';
   const ordinary = 'Say hello';
   const model = createDeterministicOfflineModel({ script: {
     [input]: { kind: 'tool-chain', calls: [
@@ -394,6 +395,7 @@ it('uses skill context in the admitted provider steps and preserves only ordinar
       { toolName: 'load_skill', args: { skillName: 'fixture-builder' } },
       { toolName: 'skill_read', args: { skillName: 'fixture-builder', path: 'workflow.md' } },
     ], thenText: 'Finished the fictional fixture.' },
+    [empty]: { kind: 'tool-chain', calls: [{ toolName: 'list_skills', args: {} }], thenText: 'None.' },
     [ordinary]: { kind: 'text', text: 'Hello from the warm conversation.' },
   } });
   const prompts: string[] = [];
@@ -411,9 +413,9 @@ it('uses skill context in the admitted provider steps and preserves only ordinar
     turnPolicy: { maxSteps: 10, maxToolCalls: 8 },
     governedSkills: {
       workspaceId: 'workspace-fixture',
-      admit: scope => enabled && scope.actorId === 'actor-a' && scope.threadId === threadId ? {
+      admit: scope => enabled && scope.actorId === 'actor-a' && [threadId, 'vict-conv-empty'].includes(scope.threadId) ? {
         scope,
-        skills: [{
+        skills: scope.turnId === 'turn-empty' ? [] : [{
           name: 'fixture-builder', extensionId: 'fixture.builder', revision: '1',
           description: 'Build a fictional log.', instructions: instruction,
           references: { 'workflow.md': reference },
@@ -427,7 +429,9 @@ it('uses skill context in the admitted provider steps and preserves only ordinar
     expect(first.status).toBe('completed');
     expect(first.text).toBe('Finished the fictional fixture.');
     expect(visible[0]).toContain('list_skills');
-    expect(prompts[1]).toContain('Build a fictional log.');
+    expect(prompts[1]).toContain(JSON.stringify({ results: [
+      { name: 'fixture-builder', description: 'Build a fictional log.' },
+    ] }));
     expect(prompts[1]).not.toContain(instruction);
     expect(prompts[0]).not.toContain(instruction);
     expect(prompts.some(prompt => prompt.includes(instruction) && prompt.includes(reference))).toBe(true);
@@ -447,6 +451,16 @@ it('uses skill context in the admitted provider steps and preserves only ordinar
     expect(prompts[nextPrompt]).toContain(first.text);
     expect(prompts[nextPrompt]).not.toContain(instruction);
     expect(prompts[nextPrompt]).not.toContain(reference);
+
+    // The offline fixture matches tool results across the full thread.
+    const emptyPrompt = prompts.length;
+    const none = await agent.runTurn({
+      turnId: 'turn-empty', threadId: 'vict-conv-empty', actorId: 'actor-a', input: empty,
+    }, { activation });
+    expect(none.status).toBe('completed');
+    expect(visible[emptyPrompt]).toContain('list_skills');
+    expect(visible[emptyPrompt]).not.toContain('search_skills');
+    expect(prompts[emptyPrompt + 1]).toContain(JSON.stringify({ results: [] }));
 
     enabled = false;
     const disabledPrompt = prompts.length;

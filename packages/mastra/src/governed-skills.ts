@@ -100,11 +100,11 @@ export async function openGovernedSkills(
       references: Object.fromEntries(references), 'user-invocable': false,
     });
   });
-  const workspace = new Workspace({
+  const workspace = inline.length ? new Workspace({
     skills: inline.map(skill => 'inline/' + skill.name),
     skillSource: new InlineSkillSource(inline), bm25: true,
-  });
-  const native = new SkillSearchProcessor({ workspace, ttl: 0, blockingRefresh: true });
+  }) : undefined;
+  const native = workspace ? new SkillSearchProcessor({ workspace, ttl: 0, blockingRefresh: true }) : undefined;
   const loaded = new Set<string>();
   const references = new Map<string, string>();
   const list = createTool({
@@ -124,7 +124,7 @@ export async function openGovernedSkills(
     async execute({ skillName, path }) {
       if (!loaded.has(skillName) || !admitted.get(skillName)?.references.has(path) ||
           !await isCurrent() || !consumeToolCall()) return unavailable;
-      const content = await workspace.skills?.getReference(skillName, 'references/' + path);
+      const content = await workspace?.skills?.getReference(skillName, 'references/' + path);
       if (typeof content !== 'string' || !await isCurrent()) return unavailable;
       references.set(JSON.stringify([skillName, path]), content);
       return { read: true };
@@ -139,13 +139,13 @@ export async function openGovernedSkills(
       messageList.clearSystemMessages(systemTag);
       const existing = Object.fromEntries(Object.entries(input.tools ?? {}).filter(([key]) => !names.has(key)));
       if (!await isCurrent()) {
-        native.clearAllState();
+        native?.clearAllState();
         loaded.clear();
         references.clear();
         return { tools: existing };
       }
       const listEnabled = !input.activeTools || input.activeTools.includes('list_skills');
-      if (!admitted.size) return { tools: listEnabled ? { ...existing, list_skills: list } : existing };
+      if (!native) return { tools: listEnabled ? { ...existing, list_skills: list } : existing };
       // Let the native processor inject its own content, tagging it for exact
       // removal on the next step. Leave application/system messages alone.
       const messages = new Proxy(messageList, {
@@ -158,7 +158,7 @@ export async function openGovernedSkills(
       const { tools } = await native.processInputStep({ ...input, tools: existing, messageList: messages });
       if (!await isCurrent()) {
         messageList.clearSystemMessages(systemTag);
-        native.clearAllState();
+        native?.clearAllState();
         loaded.clear();
         references.clear();
         return { tools: existing };
@@ -210,8 +210,8 @@ export async function openGovernedSkills(
       closed = true;
       references.clear();
       loaded.clear();
-      native.dispose();
-      await workspace.destroy();
+      native?.dispose();
+      await workspace?.destroy();
     },
   };
 }

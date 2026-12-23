@@ -4,7 +4,7 @@ VICT binds skill eligibility to one admitted actor, workspace, profile activatio
 
 | Trigger | Native path | Review proof |
 | --- | --- | --- |
-| Search and load in an admitted chat turn | Mastra Skill Search Processor over an inline, revisioned Workspace catalog | No guidance before a load. The tool result contains a safe receipt. Only the current admission can see the catalog or receive the selected guidance. |
+| Search and load in an admitted chat turn | Mastra Skill Search Processor over an inline, revisioned Workspace catalog | No guidance before a load. The tool result contains a safe receipt. Only a current admission can request fresh results or receive the selected guidance. |
 | Read a bundled reference after loading a skill | Mastra Workspace `getReference` with an exact admitted reference key | Read-only. No arbitrary files, paths, scripts, or tool execution. Reference contents stay in the current model context. |
 | Continue after extension or session change | Fresh processor per turn and live authorization before discovery, load, read and each model step | Revoke immediately on a warm thread, including previously loaded instructions. Keep the underlying conversation and existing approvals intact. |
 
