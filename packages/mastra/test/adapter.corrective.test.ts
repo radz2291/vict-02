@@ -122,6 +122,7 @@ function baseArtifacts(
 
 interface ComposeOptions {
   readonly script?: NonNullable<Parameters<typeof createDeterministicOfflineModel>[0]>['script'];
+  readonly governedSkills?: Parameters<typeof MastraProductAgent.create>[1]['governedSkills'];
   readonly turnPolicy?: { readonly maxSteps: number; readonly maxToolCalls: number };
   readonly generation?: {
     readonly temperature?: number;
@@ -175,6 +176,7 @@ async function compose(options: ComposeOptions = {}): Promise<{
     store: dedicated.store,
     threadCoordinator: new MastraThreadCoordinator(),
     modelFactory: options.modelFactory ?? (() => fixture),
+    ...(options.governedSkills ? { governedSkills: options.governedSkills } : {}),
     ...(options.tracing !== undefined ? { tracing: options.tracing } : {}),
   });
   return {
@@ -377,6 +379,102 @@ describe('model factory invocation and identity correspondence', () => {
       await close();
     }
   });
+});
+
+it('uses skill context in the admitted provider steps and preserves only ordinary history on a warm turn', async () => {
+  const instruction = 'Build a fictional log. FIXTURE_EPHEMERAL_BUILDER_INSTRUCTIONS';
+  const reference = 'FIXTURE_EPHEMERAL_REFERENCE';
+  const threadId = 'vict-conv-governed-skills-fixture';
+  const input = 'Build a fictional log';
+  const empty = 'What skills do you have?';
+  const ordinary = 'Say hello';
+  const model = createDeterministicOfflineModel({ script: {
+    [input]: { kind: 'tool-chain', calls: [
+      { toolName: 'list_skills', args: {} },
+      { toolName: 'search_skills', args: { query: 'fictional log' } },
+      { toolName: 'load_skill', args: { skillName: 'fixture-builder' } },
+      { toolName: 'skill_read', args: { skillName: 'fixture-builder', path: 'workflow.md' } },
+    ], thenText: 'Finished the fictional fixture.' },
+    [empty]: { kind: 'tool-chain', calls: [{ toolName: 'list_skills', args: {} }], thenText: 'None.' },
+    [ordinary]: { kind: 'text', text: 'Hello from the warm conversation.' },
+  } });
+  const prompts: string[] = [];
+  const visible: string[][] = [];
+  let enabled = true;
+  const { agent, activation, store, close } = await compose({
+    modelFactory: () => ({
+      ...model,
+      async doStream(options: Parameters<typeof model.doStream>[0]) {
+        visible.push((options.tools ?? []).map(tool => tool.name));
+        prompts.push(JSON.stringify(options.prompt));
+        return model.doStream(options);
+      },
+    }),
+    turnPolicy: { maxSteps: 10, maxToolCalls: 8 },
+    governedSkills: {
+      workspaceId: 'workspace-fixture',
+      admit: scope => enabled && scope.actorId === 'actor-a' && [threadId, 'vict-conv-empty'].includes(scope.threadId) ? {
+        scope,
+        skills: scope.turnId === 'turn-empty' ? [] : [{
+          name: 'fixture-builder', extensionId: 'fixture.builder', revision: '1',
+          description: 'Build a fictional log.', instructions: instruction,
+          references: { 'workflow.md': reference },
+        }],
+        stillCurrent: () => enabled,
+      } : undefined,
+    },
+  });
+  try {
+    const first = await agent.runTurn({ turnId: 'turn-skill-fixture', threadId, actorId: 'actor-a', input }, { activation });
+    expect(first.status).toBe('completed');
+    expect(first.text).toBe('Finished the fictional fixture.');
+    expect(visible[0]).toContain('list_skills');
+    expect(prompts[1]).toContain(JSON.stringify({ results: [
+      { name: 'fixture-builder', description: 'Build a fictional log.' },
+    ] }));
+    expect(prompts[1]).not.toContain(instruction);
+    expect(prompts[0]).not.toContain(instruction);
+    expect(prompts.some(prompt => prompt.includes(instruction) && prompt.includes(reference))).toBe(true);
+    const memory = await store.getStore('memory');
+    const before = JSON.stringify(await memory!.listMessages({ threadId }));
+    expect(before).toContain(input);
+    expect(before).toContain(first.text);
+    expect(before).not.toContain(instruction);
+    expect(before).not.toContain(reference);
+
+    const nextPrompt = prompts.length;
+    const next = await agent.runTurn({
+      turnId: 'turn-skill-fixture-warm', threadId, actorId: 'actor-a', input: ordinary,
+    }, { activation });
+    expect(next.status).toBe('completed');
+    expect(next.text).toBe('Hello from the warm conversation.');
+    expect(prompts[nextPrompt]).toContain(first.text);
+    expect(prompts[nextPrompt]).not.toContain(instruction);
+    expect(prompts[nextPrompt]).not.toContain(reference);
+
+    // The offline fixture matches tool results across the full thread.
+    const emptyPrompt = prompts.length;
+    const none = await agent.runTurn({
+      turnId: 'turn-empty', threadId: 'vict-conv-empty', actorId: 'actor-a', input: empty,
+    }, { activation });
+    expect(none.status).toBe('completed');
+    expect(visible[emptyPrompt]).toContain('list_skills');
+    expect(visible[emptyPrompt]).not.toContain('search_skills');
+    expect(prompts[emptyPrompt + 1]).toContain(JSON.stringify({ results: [] }));
+
+    enabled = false;
+    const disabledPrompt = prompts.length;
+    const disabled = await agent.runTurn({
+      turnId: 'turn-skill-fixture-disabled', threadId, actorId: 'actor-a', input: ordinary,
+    }, { activation });
+    expect(disabled.status).toBe('completed');
+    expect(visible[disabledPrompt]).not.toContain('list_skills');
+    expect(prompts[disabledPrompt]).toContain(first.text);
+    expect(prompts[disabledPrompt]).not.toContain(instruction);
+    expect(prompts[disabledPrompt]).not.toContain(reference);
+  } finally {
+    await close();
+  }
 });
 
 describe('generation-setting propagation through the pinned model boundary', () => {
@@ -890,6 +988,31 @@ describe('untrusted author callbacks: sanitized, deterministic failures', () => 
 });
 
 describe('helper-tool Mastra name collisions', () => {
+  it.each(['list.skills', 'search.skills', 'load.skill', 'skill.read'])('reserves %s only for opted-in agents', async id => {
+    const dedicated = await createDedicatedMastraStore({
+      dataDir: tempDir('vict-skill-collide-'), retention: TEST_RETENTION,
+    });
+    try {
+      const registry = new AgentProfileRegistry({ resolveCapabilityRevision: () => true });
+      registry.installArtifacts([...baseArtifacts(), {
+        kind: 'helper-tool', id, revision: '1', definition: helperTool({ id }),
+      }]);
+      const base = validProfileInput();
+      registry.registerProfile({ ...base, helperTools: [{ id, revision: '1' }] });
+      const activation = registry.activateAgentProfile({ id: base.id, revision: base.revision });
+      const config = {
+        store: dedicated.store, threadCoordinator: new MastraThreadCoordinator(),
+        modelFactory: () => createDeterministicOfflineModel(),
+      };
+      expect(() => MastraProductAgent.create(activation, {
+        ...config, governedSkills: { workspaceId: 'workspace', admit: () => undefined },
+      })).toThrow(/refusing to alias/);
+      expect(() => MastraProductAgent.create(activation, config)).not.toThrow();
+    } finally {
+      await dedicated.close();
+    }
+  });
+
   it('rejects two helper ids that normalize to the same Mastra tool name', async () => {
     const dedicated = await createDedicatedMastraStore({
       dataDir: tempDir('vict-mastra-collide-'),

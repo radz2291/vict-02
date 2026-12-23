@@ -47,6 +47,7 @@ import {
 import { isCapabilityToolFailureCode } from './tool-bridge.js';
 import { inspectControlField } from './control-envelope.js';
 import { VictMastraCompositionError } from './memory.js';
+import { governedSkillToolNames, openGovernedSkills, type GovernedSkillPolicy } from './governed-skills.js';
 
 /**
  * The Mastra-backed `ProductAgentPort` implementation (Stage 06A).
@@ -162,6 +163,8 @@ export interface MastraProductAgentConfig {
   readonly threadCoordinator: MastraThreadCoordination;
   /** Exact policy service for the opt-in managed-context compatibility profile. */
   readonly managedMemory?: MastraMemoryService;
+  /** Optional read-only skill admission. This never changes the capability envelope. */
+  readonly governedSkills?: GovernedSkillPolicy;
   /**
    * Stage 06B: the governed capability tools built by the VICT tool bridge
    * from THIS activation's frozen authority envelope. The adapter verifies
@@ -420,6 +423,7 @@ export class MastraProductAgent implements ProductAgentPort {
   readonly #agent: Agent;
   readonly #memory: Memory;
   readonly #managedContext?: ReturnType<MastraMemoryService['bindContext']>;
+  readonly #governedSkills?: GovernedSkillPolicy;
   readonly #observability: Observability | undefined;
   readonly #metadata: Readonly<MastraAdapterMetadata>;
   /** Threads known for quiescence bookkeeping (ids only, never ownership). */
@@ -464,6 +468,10 @@ export class MastraProductAgent implements ProductAgentPort {
         ? config.store.safeLogger
         : new MastraSanitizedLogger());
     this.#threadCoordinator = config.threadCoordinator;
+    this.#governedSkills = config.governedSkills && Object.freeze({
+      workspaceId: config.governedSkills.workspaceId,
+      admit: config.governedSkills.admit.bind(config.governedSkills),
+    });
     this.#tracing = validateAndFreezeTracingPolicy(config.tracing);
     this.#metadata = deepFreeze(metadata);
     const profile = activation.profile.profile;
@@ -533,6 +541,12 @@ export class MastraProductAgent implements ProductAgentPort {
       }
       toolNameOwner.set(toolName, 'capability:' + toolName);
       tools[toolName] = tool;
+    }
+    if (this.#governedSkills && governedSkillToolNames.some(name => toolNameOwner.has(name))) {
+      throw new VictMastraAdapterError(
+        'VICT_MASTRA_TOOL_NAME_COLLISION',
+        'A pinned tool conflicts with governed skill discovery, refusing to alias.',
+      );
     }
     this.#pinnedToolNames = new Set(Object.keys(tools));
 
@@ -910,6 +924,7 @@ export class MastraProductAgent implements ProductAgentPort {
       return await turnFailure(code);
     }
 
+    let skills: Awaited<ReturnType<typeof openGovernedSkills>>;
     const execute = async (): Promise<AgentTurnOutcome> => {
       try {
         // 1. Neutral input processors (declared order) transform the input
@@ -952,8 +967,16 @@ export class MastraProductAgent implements ProductAgentPort {
               revision: this.#activation.memoryPolicy.artifact.revision,
             },
           });
+          if (this.#governedSkills) {
+            skills = await openGovernedSkills(this.#governedSkills, {
+              actorId: request.actorId, threadId: request.threadId, turnId: request.turnId,
+              agentProfileVersion: this.#metadata.agentProfileVersion,
+              activationVersion: this.#activation.activationVersion,
+            }, context.abortSignal, () => this.#toolBudgetGate() === 'allowed');
+          }
           stream = await this.#agent.stream(inputText, {
             ...(selected ? { context: selected.context, system: selected.systemMessage } : {}),
+            ...(skills ? { inputProcessors: [skills.processor] } : {}),
             memory: { thread: memoryThread, resource: memoryResource },
             // Durable milestone discipline: messages flush to the dedicated
             // store at each step finish (not only via the debounced queue), so
@@ -1056,7 +1079,9 @@ export class MastraProductAgent implements ProductAgentPort {
             // normalized events (never forwarded as trusted metadata).
             const trustToolName = (value: unknown): string => {
               const raw = typeof value === 'string' ? value : '';
-              return this.#pinnedToolNames.has(raw) ? raw : UNTRUSTED_TOOL_METADATA_PLACEHOLDER;
+              return this.#pinnedToolNames.has(raw) ||
+                (skills && governedSkillToolNames.some(name => name === raw))
+                ? raw : UNTRUSTED_TOOL_METADATA_PLACEHOLDER;
             };
             const trustToolCallId = (value: unknown): string => {
               const raw = typeof value === 'string' ? value : '';
@@ -1391,6 +1416,7 @@ export class MastraProductAgent implements ProductAgentPort {
       return await turnFailure('VICT_AGENT_TURN_PERSISTENCE_UNCONFIRMED');
     } finally {
       try {
+        await skills?.close().catch(() => this.#logger.error('skill-scope-close-failed'));
         await threadHandle.release();
       } catch {
         this.#logger.error('thread-release-failed');
