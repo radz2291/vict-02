@@ -54,7 +54,7 @@ describe('governed Mastra skills', () => {
         content: expect.stringContaining(currentSkill.instructions),
       }));
       const result = await tools.search_skills!.execute({ query: 'rehearsal log' }, {});
-      expect(result).toMatchObject({ results: [{ name: currentSkill.name }] });
+      expect(result).toMatchObject({ results: [{ name: currentSkill.name, description: currentSkill.description }] });
       expect(await tools.search_skills!.execute({ query: 'qzxjvxywfictionalcanary' }, {}))
         .toEqual({ results: [], message: 'No eligible skill matched.' });
       expect(await tools.load_skill!.execute({ skillName: 'missing' }, {})).toEqual(unavailable);
@@ -112,7 +112,7 @@ it.each([0, 1001])('lists all %i admitted entries without loading or exposing th
       const tools = (await step())?.tools;
       expect(tools).not.toHaveProperty('skill_read');
       const tool = tools?.list_skills as { execute(input: object): Promise<unknown> };
-      expect(await tool.execute({})).toEqual({ results: skills.map(({ name, description }) => ({ name, description })) });
+      expect(await tool.execute({})).toEqual({ total: count, skills: skills.map(skill => skill.name) });
       expect(await tool.execute({})).toEqual(unavailable);
       return tool;
     } finally {

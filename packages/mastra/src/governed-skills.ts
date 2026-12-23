@@ -109,12 +109,12 @@ export async function openGovernedSkills(
   const references = new Map<string, string>();
   const list = createTool({
     id: 'list_skills',
-    description: 'List every currently authorized skill by name and description. Use this for inventory questions without a search query. Load a skill separately for instructions.',
+    description: 'Return the total and all currently authorized skill names. Use search_skills for descriptions. Use this for inventory questions without a search query. Load a skill separately for instructions.',
     inputSchema: z.object({}).strict(),
     async execute() {
       if (!await isCurrent() || !consumeToolCall()) return unavailable;
-      const results = Array.from(admitted, ([name, { description }]) => ({ name, description }));
-      return await isCurrent() ? { results } : unavailable;
+      const skills = Array.from(admitted.keys());
+      return await isCurrent() ? { total: skills.length, skills } : unavailable;
     },
   });
   const read = createTool({
