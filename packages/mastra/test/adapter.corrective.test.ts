@@ -429,9 +429,9 @@ it('uses skill context in the admitted provider steps and preserves only ordinar
     expect(first.status).toBe('completed');
     expect(first.text).toBe('Finished the fictional fixture.');
     expect(visible[0]).toContain('list_skills');
-    expect(prompts[1]).toContain(JSON.stringify({ results: [
-      { name: 'fixture-builder', description: 'Build a fictional log.' },
-    ] }));
+    expect(prompts[1]).toContain(JSON.stringify({ total: 1, skills: ['fixture-builder'] }));
+    expect(prompts[1]).not.toContain('Build a fictional log.');
+    expect(prompts[2]).toContain('Build a fictional log.');
     expect(prompts[1]).not.toContain(instruction);
     expect(prompts[0]).not.toContain(instruction);
     expect(prompts.some(prompt => prompt.includes(instruction) && prompt.includes(reference))).toBe(true);
@@ -460,7 +460,7 @@ it('uses skill context in the admitted provider steps and preserves only ordinar
     expect(none.status).toBe('completed');
     expect(visible[emptyPrompt]).toContain('list_skills');
     expect(visible[emptyPrompt]).not.toContain('search_skills');
-    expect(prompts[emptyPrompt + 1]).toContain(JSON.stringify({ results: [] }));
+    expect(prompts[emptyPrompt + 1]).toContain(JSON.stringify({ total: 0, skills: [] }));
 
     enabled = false;
     const disabledPrompt = prompts.length;
